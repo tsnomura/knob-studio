@@ -115,12 +115,12 @@ impl App {
         self.ahk.as_ref().map_or(&[], |doc| &doc.rules.rules)
     }
 
-    /// Labels of slots (all layers) which emit trigger.
-    fn trigger_sources(&self, trigger: &str) -> String {
+    /// Labels of slots (all layers) which emit key.
+    fn key_sources(&self, key: &str) -> String {
         let many_layers = self.keymap.layers.len() > 1;
         self.keymap.layers.iter().enumerate()
             .flat_map(|(l, layer)| layer.slots().filter_map(move |(slot, text)| {
-                (slot_trigger(text).as_deref() == Some(trigger)).then(|| {
+                (slot_trigger(text).as_deref() == Some(key)).then(|| {
                     if many_layers { format!("L{} {}", l + 1, slot.label()) } else { slot.label() }
                 })
             }))
@@ -128,8 +128,18 @@ impl App {
             .join(", ")
     }
 
-    fn rule_count(&self, trigger: &str) -> usize {
-        self.rules().iter().filter(|r| r.trigger == trigger).count()
+    /// Like `key_sources`, for each key of combination: "ボタン 3 + ノブ1 右回し".
+    fn rule_sources(&self, rule: &Rule) -> String {
+        let sources: Vec<String> = rule.trigger_keys().into_iter().map(|key| self.key_sources(key)).collect();
+        if sources.iter().any(String::is_empty) {
+            return String::new();
+        }
+        sources.join(" + ")
+    }
+
+    /// Rules fired by key, combinations included.
+    fn rule_count(&self, key: &str) -> usize {
+        self.rules().iter().filter(|r| r.key() == key).count()
     }
 
     fn mark_ahk_dirty(&mut self) {
@@ -228,7 +238,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     }
     let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
         trigger: rule.trigger.clone().into(),
-        source: app.trigger_sources(&rule.trigger).into(),
+        source: app.rule_sources(rule).into(),
         context: rule.context.clone().into(),
         action: rule.action.clone().into(),
         error: rule.error().unwrap_or_default().into(),

@@ -40,6 +40,16 @@ impl ActionKind {
 }
 
 impl Rule {
+    /// Keys of trigger: `F15+F18` means F18 while F15 is held.
+    pub fn trigger_keys(&self) -> Vec<&str> {
+        self.trigger.split('+').map(str::trim).collect()
+    }
+
+    /// Key whose press fires the rule.
+    pub fn key(&self) -> &str {
+        self.trigger_keys().last().copied().unwrap_or("")
+    }
+
     /// Splits action into kind and argument.
     pub fn parsed_action(&self) -> Option<(ActionKind, &str)> {
         let (kind, arg) = self.action.trim().split_once(' ').unwrap_or((self.action.trim(), ""));
@@ -50,6 +60,9 @@ impl Rule {
     pub fn error(&self) -> Option<String> {
         if self.trigger.trim().is_empty() {
             return Some("トリガーが空です".into());
+        }
+        if self.trigger_keys().iter().any(|k| k.is_empty()) {
+            return Some("組み合わせは F15+F18 のように書きます".into());
         }
         if self.context.trim().is_empty() {
             return Some("コンテキストが空です（どれでもよいなら *）".into());
@@ -295,6 +308,12 @@ Debug=1
         assert!(rule("scrub x").error().is_some());
         assert!(rule("send").error().is_some());
         assert!(rule("jump 3").error().is_some());
+
+        let combo = |trigger: &str| Rule { trigger: trigger.into(), context: "*".into(), action: "send {Right}".into() };
+        assert_eq!(combo("F15+F18").error(), None);
+        assert_eq!(combo("F15 + F18").key(), "F18");
+        assert!(combo("F15+").error().is_some());
+        assert!(combo("+F18").error().is_some());
     }
 
     #[test]
