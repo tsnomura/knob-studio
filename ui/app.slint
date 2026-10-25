@@ -1048,20 +1048,23 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 ComboBox {
                                     width: 110px;
-                                    model: ["scrub", "send"];
+                                    // Order follows ActionKind::ALL
+                                    model: ["scrub", "send", "hold"];
                                     current-index <=> root.rule-kind;
                                     selected(v) => { root.rule-edited(); }
                                 }
                                 LineEdit {
                                     text <=> root.rule-arg;
-                                    placeholder-text: root.rule-kind == 0 ? "5（1 段あたりの px）" : "{Down}";
+                                    placeholder-text: root.rule-kind == 0 ? "5（1 段あたりの px）" : root.rule-kind == 1 ? "{Down}" : "Ctrl / LButton";
                                     edited(t) => { root.rule-edited(); }
                                 }
                             }
                             Text {
                                 text: root.rule-kind == 0
                                     ? "左ボタンを押したまま、1 段ごとに指定した px だけ横に動かします。止まって「離す ms」たつとボタンを離します（ダブルクリックと誤認されないよう、Windows のダブルクリック時間 + 50 ms より短くはなりません）。マウスを動かすとすぐ離します。"
-                                    : "AHK の Send 書式で送ります。押されている Ctrl / Alt / Shift は自動で付きます。";
+                                    : root.rule-kind == 1
+                                    ? "AHK の Send 書式で送ります。押されている Ctrl / Alt / Shift は自動で付きます。"
+                                    : "トリガーを押している間だけ、指定したキー（Ctrl, Shift, Alt, LWin, LButton など AHK のキー名）を押した状態にします。";
                                 color: Colors.muted;
                                 wrap: word-wrap;
                             }

@@ -237,9 +237,9 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     ui.set_selected_rule(app.selected_rule.map_or(-1, |i| i as i32));
     let rule = app.selected_rule.and_then(|i| app.rules().get(i));
     if update_fields && let Some(rule) = rule {
+        // Combo box index follows ActionKind::ALL; unknown action is shown as send argument.
         let (kind, arg) = match rule.parsed_action() {
-            Some((ActionKind::Scrub, arg)) => (0, arg.to_string()),
-            Some((ActionKind::Send, arg)) => (1, arg.to_string()),
+            Some((kind, arg)) => (ActionKind::ALL.iter().position(|k| *k == kind).unwrap() as i32, arg.to_string()),
             None => (1, rule.action.clone()),
         };
         ui.set_rule_trigger(rule.trigger.clone().into());
@@ -818,7 +818,7 @@ fn main() -> Result<()> {
 
     ui.on_rule_edited(with_app!(|ui, app| {
         let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
-        let kind = if ui.get_rule_kind() == 0 { "scrub" } else { "send" };
+        let kind = ActionKind::ALL.get(ui.get_rule_kind() as usize).unwrap_or(&ActionKind::Send).name();
         let rule = &mut doc.rules.rules[index];
         rule.trigger = ui.get_rule_trigger().trim().to_string();
         rule.context = ui.get_rule_context().trim().to_string();

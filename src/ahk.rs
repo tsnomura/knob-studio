@@ -15,7 +15,7 @@ pub struct Rule {
     pub trigger: String,
     /// Cursor context name or `*`.
     pub context: String,
-    /// `scrub <px>` or `send <keys>`.
+    /// `scrub <px>`, `send <keys>` or `hold <key>`.
     pub action: String,
 }
 
@@ -23,17 +23,28 @@ pub struct Rule {
 pub enum ActionKind {
     Scrub,
     Send,
+    /// Key is held down while trigger is.
+    Hold,
+}
+
+impl ActionKind {
+    pub const ALL: [ActionKind; 3] = [ActionKind::Scrub, ActionKind::Send, ActionKind::Hold];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ActionKind::Scrub => "scrub",
+            ActionKind::Send => "send",
+            ActionKind::Hold => "hold",
+        }
+    }
 }
 
 impl Rule {
     /// Splits action into kind and argument.
     pub fn parsed_action(&self) -> Option<(ActionKind, &str)> {
         let (kind, arg) = self.action.trim().split_once(' ').unwrap_or((self.action.trim(), ""));
-        match kind {
-            "scrub" => Some((ActionKind::Scrub, arg.trim())),
-            "send" => Some((ActionKind::Send, arg.trim())),
-            _ => None,
-        }
+        let kind = ActionKind::ALL.into_iter().find(|k| k.name() == kind)?;
+        Some((kind, arg.trim()))
     }
 
     pub fn error(&self) -> Option<String> {
@@ -47,9 +58,11 @@ impl Rule {
             return Some("| は使えません".into());
         }
         match self.parsed_action() {
-            None => Some("動作は scrub か send です".into()),
+            None => Some("動作は scrub / send / hold のどれかです".into()),
             Some((ActionKind::Scrub, arg)) if arg.parse::<i32>().is_err() => Some("scrub には移動量（整数）を指定します".into()),
             Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
+            Some((ActionKind::Hold, "")) => Some("hold には押すキー（Ctrl, LButton など）を指定します".into()),
+            Some((ActionKind::Hold, arg)) if arg.contains(['{', '}', ' ']) => Some("hold にはキー名を 1 つだけ指定します（例: Ctrl）".into()),
             _ => None,
         }
     }
@@ -276,6 +289,9 @@ Debug=1
         let rule = |action: &str| Rule { trigger: "F13".into(), context: "*".into(), action: action.into() };
         assert_eq!(rule("scrub -5").error(), None);
         assert_eq!(rule("send ^{Down}").error(), None);
+        assert_eq!(rule("hold Ctrl").error(), None);
+        assert!(rule("hold").error().is_some());
+        assert!(rule("hold {Ctrl}").error().is_some());
         assert!(rule("scrub x").error().is_some());
         assert!(rule("send").error().is_some());
         assert!(rule("jump 3").error().is_some());
