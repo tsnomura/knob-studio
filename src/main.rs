@@ -224,6 +224,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     if update_fields && let Some(doc) = doc {
         ui.set_hold_ms(doc.rules.hold_ms as i32);
         ui.set_release_ms(doc.rules.release_ms as i32);
+        ui.set_ahk_debug(doc.rules.debug);
     }
     let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
         trigger: rule.trigger.clone().into(),
@@ -765,6 +766,7 @@ fn main() -> Result<()> {
         let Some(doc) = &mut app.ahk else { return };
         doc.rules.hold_ms = ui.get_hold_ms().max(0) as u32;
         doc.rules.release_ms = ui.get_release_ms().max(0) as u32;
+        doc.rules.debug = ui.get_ahk_debug();
         doc.dirty = true;
         refresh(&ui, app, false);
     }));

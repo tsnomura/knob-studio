@@ -423,6 +423,10 @@ export component AppWindow inherits Window {
     in-out property <int> tab: 0;
     in-out property <bool> show-log;
 
+    // Toolbar buttons are replaced on tab change, so hovered one may vanish
+    // without clearing its hint.
+    changed tab => { Hint.text = ""; }
+
     // Key mapping document
     in property <string> file-name;
     in property <bool> dirty;
@@ -470,6 +474,7 @@ export component AppWindow inherits Window {
     in property <bool> ahk-dirty;
     in-out property <int> hold-ms;
     in-out property <int> release-ms;
+    in-out property <bool> ahk-debug;
     in property <[RuleRow]> rules;
     in property <int> selected-rule: -1;
     in-out property <string> rule-trigger;
@@ -573,26 +578,34 @@ export component AppWindow inherits Window {
                 padding-left: 4px;
                 spacing: 0px;
                 alignment: start;
-                ToolBtn { glyph: Icons.new; hint: "新規"; enabled: !root.busy; clicked => { root.new-file(); } }
-                ToolBtn { glyph: Icons.open; hint: "割り当てファイルを開く"; enabled: !root.busy; clicked => { root.open-file(); } }
-                ToolBtn { glyph: Icons.save; hint: "割り当てファイルを保存"; enabled: !root.busy; clicked => { root.save-file(); } }
-                ToolSep {}
-                ToolBtn { glyph: Icons.upload; hint: "キーボードに書き込み"; enabled: !root.busy; clicked => { root.upload(); } }
-                ToolBtn {
-                    glyph: Icons.record;
-                    hint: "キャプチャ: キーボードを押して今の設定を読み取る（このレイヤー）";
-                    enabled: !root.busy;
-                    clicked => {
-                        root.tab = 0;
-                        root.start-capture();
-                        sink.focus();
+                // Buttons act on document of current tab.
+                if root.tab == 0: HorizontalLayout {
+                    spacing: 0px;
+                    ToolBtn { glyph: Icons.new; hint: "新しい割り当て"; enabled: !root.busy; clicked => { root.new-file(); } }
+                    ToolBtn { glyph: Icons.open; hint: "割り当てファイルを開く"; enabled: !root.busy; clicked => { root.open-file(); } }
+                    ToolBtn { glyph: Icons.save; hint: "割り当てファイルを保存"; enabled: !root.busy; clicked => { root.save-file(); } }
+                    ToolSep {}
+                    ToolBtn { glyph: Icons.upload; hint: "キーボードに書き込み"; enabled: !root.busy; clicked => { root.upload(); } }
+                    ToolBtn {
+                        glyph: Icons.record;
+                        hint: "キャプチャ: キーボードを押して今の設定を読み取る（このレイヤー）";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.start-capture();
+                            sink.focus();
+                        }
                     }
+                    ToolBtn { glyph: Icons.layout; hint: "構成（機種・ボタン数・ノブ数・レイヤー数）"; enabled: !root.busy; clicked => { root.show-layout-dialog = true; } }
                 }
-                ToolBtn { glyph: Icons.layout; hint: "構成（機種・ボタン数・ノブ数・レイヤー数）"; enabled: !root.busy; clicked => { root.show-layout-dialog = true; } }
-                ToolSep {}
-                ToolBtn { glyph: Icons.rules; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
-                ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
-                ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
+                if root.tab == 1: HorizontalLayout {
+                    spacing: 0px;
+                    ToolBtn { glyph: Icons.open; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
+                    ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
+                    ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
+                    ToolSep {}
+                    ToolBtn { glyph: Icons.add; hint: "ルールを追加"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.rule-add(); } }
+                    ToolBtn { glyph: Icons.delete; hint: "選択したルールを削除"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-delete(); } }
+                }
             }
         }
 
@@ -904,6 +917,12 @@ export component AppWindow inherits Window {
                             enabled: root.ahk-path != "";
                             edited(v) => { root.ahk-settings-edited(); }
                         }
+                        CheckBox {
+                            text: "ログ";
+                            checked <=> root.ahk-debug;
+                            enabled: root.ahk-path != "";
+                            toggled => { root.ahk-settings-edited(); }
+                        }
                     }
 
                     HorizontalLayout {
@@ -1041,7 +1060,7 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.rule-kind == 0
-                                    ? "左ボタンを押したまま、1 段ごとに指定した px だけ横に動かします。止まって「離す ms」たつとボタンを離します。"
+                                    ? "左ボタンを押したまま、1 段ごとに指定した px だけ横に動かします。止まって「離す ms」たつとボタンを離します（ダブルクリックと誤認されないよう、Windows のダブルクリック時間 + 50 ms より短くはなりません）。マウスを動かすとすぐ離します。"
                                     : "AHK の Send 書式で送ります。押されている Ctrl / Alt / Shift は自動で付きます。";
                                 color: Colors.muted;
                                 wrap: word-wrap;

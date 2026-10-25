@@ -59,6 +59,8 @@ impl Rule {
 pub struct AhkRules {
     pub hold_ms: u32,
     pub release_ms: u32,
+    /// AHK writes knob_debug.log.
+    pub debug: bool,
     /// Cursor signature and context name.
     pub cursors: Vec<(String, String)>,
     pub rules: Vec<Rule>,
@@ -69,6 +71,7 @@ impl Default for AhkRules {
         Self {
             hold_ms: 500,
             release_ms: 80,
+            debug: false,
             cursors: vec![],
             rules: vec![],
         }
@@ -104,6 +107,7 @@ impl AhkRules {
                 "settings" => match key.to_ascii_lowercase().as_str() {
                     "holdms" => rules.hold_ms = value.parse().unwrap_or(rules.hold_ms),
                     "releasems" => rules.release_ms = value.parse().unwrap_or(rules.release_ms),
+                    "debug" => rules.debug = value == "1",
                     _ => {}
                 },
                 "cursors" => rules.cursors.push((key.to_string(), value.to_string())),
@@ -132,7 +136,7 @@ impl AhkRules {
         let mut out = String::new();
         out.push_str("; ResolveKnob.ahk の設定。ch57x-gui からも編集できる。\n");
         out.push_str("[Settings]\n");
-        out.push_str(&format!("HoldMs={}\nReleaseMs={}\n\n", self.hold_ms, self.release_ms));
+        out.push_str(&format!("HoldMs={}\nReleaseMs={}\nDebug={}\n\n", self.hold_ms, self.release_ms, self.debug as u8));
         out.push_str("[Cursors]\n");
         for (signature, context) in &self.cursors {
             out.push_str(&format!("{signature}={context}\n"));
@@ -232,6 +236,7 @@ mod tests {
 [Settings]
 HoldMs=400
 ReleaseMs=90
+Debug=1
 
 [Cursors]
 14,8_28x15-E5642BBB_28x15-394E865A=scrub
@@ -246,6 +251,7 @@ ReleaseMs=90
         let rules = AhkRules::parse(SAMPLE);
         assert_eq!(rules.hold_ms, 400);
         assert_eq!(rules.release_ms, 90);
+        assert!(rules.debug);
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);
