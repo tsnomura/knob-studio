@@ -1,0 +1,291 @@
+//! Rules file shared with `ResolveKnob.ahk` (knob_rules.ini).
+//!
+//! AHK reads it with Windows INI functions, so it is written as UTF-16 LE
+//! with BOM. AHK may add cursors by itself (Alt+F1), so file may change
+//! while it is open here.
+
+use std::path::Path;
+use std::time::SystemTime;
+
+use anyhow::{Context as _, Result};
+use ch57x_keyboard_tool::keyboard::{Code, KeyboardEvent, Macro, MediaCode, WellKnownCode};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub trigger: String,
+    /// Cursor context name or `*`.
+    pub context: String,
+    /// `scrub <px>` or `send <keys>`.
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    Scrub,
+    Send,
+}
+
+impl Rule {
+    /// Splits action into kind and argument.
+    pub fn parsed_action(&self) -> Option<(ActionKind, &str)> {
+        let (kind, arg) = self.action.trim().split_once(' ').unwrap_or((self.action.trim(), ""));
+        match kind {
+            "scrub" => Some((ActionKind::Scrub, arg.trim())),
+            "send" => Some((ActionKind::Send, arg.trim())),
+            _ => None,
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if self.trigger.trim().is_empty() {
+            return Some("トリガーが空です".into());
+        }
+        if self.context.trim().is_empty() {
+            return Some("コンテキストが空です（どれでもよいなら *）".into());
+        }
+        if [&self.trigger, &self.context, &self.action].iter().any(|s| s.contains('|')) {
+            return Some("| は使えません".into());
+        }
+        match self.parsed_action() {
+            None => Some("動作は scrub か send です".into()),
+            Some((ActionKind::Scrub, arg)) if arg.parse::<i32>().is_err() => Some("scrub には移動量（整数）を指定します".into()),
+            Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AhkRules {
+    pub hold_ms: u32,
+    pub release_ms: u32,
+    /// Cursor signature and context name.
+    pub cursors: Vec<(String, String)>,
+    pub rules: Vec<Rule>,
+}
+
+impl Default for AhkRules {
+    fn default() -> Self {
+        Self {
+            hold_ms: 500,
+            release_ms: 80,
+            cursors: vec![],
+            rules: vec![],
+        }
+    }
+}
+
+fn decode(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let rest = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+        String::from_utf8_lossy(rest).into_owned()
+    }
+}
+
+impl AhkRules {
+    pub fn parse(text: &str) -> Self {
+        let mut rules = Self::default();
+        let mut section = String::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.trim().to_ascii_lowercase();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let (key, value) = (key.trim(), value.trim());
+            match section.as_str() {
+                "settings" => match key.to_ascii_lowercase().as_str() {
+                    "holdms" => rules.hold_ms = value.parse().unwrap_or(rules.hold_ms),
+                    "releasems" => rules.release_ms = value.parse().unwrap_or(rules.release_ms),
+                    _ => {}
+                },
+                "cursors" => rules.cursors.push((key.to_string(), value.to_string())),
+                "rules" => {
+                    let mut parts = value.splitn(3, '|').map(str::trim);
+                    if let (Some(trigger), Some(context), Some(action)) = (parts.next(), parts.next(), parts.next()) {
+                        rules.rules.push(Rule {
+                            trigger: trigger.to_string(),
+                            context: context.to_string(),
+                            action: action.to_string(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        rules
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("{} を読めません", path.display()))?;
+        Ok(Self::parse(&decode(&bytes)))
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str("; ResolveKnob.ahk の設定。ch57x-gui からも編集できる。\n");
+        out.push_str("[Settings]\n");
+        out.push_str(&format!("HoldMs={}\nReleaseMs={}\n\n", self.hold_ms, self.release_ms));
+        out.push_str("[Cursors]\n");
+        for (signature, context) in &self.cursors {
+            out.push_str(&format!("{signature}={context}\n"));
+        }
+        out.push_str("\n[Rules]\n");
+        for (i, rule) in self.rules.iter().enumerate() {
+            out.push_str(&format!("{}={}|{}|{}\n", i + 1, rule.trigger.trim(), rule.context.trim(), rule.action.trim()));
+        }
+        out
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in self.to_text().replace('\n', "\r\n").encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(path, bytes).with_context(|| format!("{} に書けません", path.display()))
+    }
+
+    /// Distinct context names used by cursors and rules.
+    pub fn contexts(&self) -> Vec<String> {
+        let mut contexts: Vec<String> = self.cursors.iter().map(|(_, c)| c.clone())
+            .chain(self.rules.iter().map(|r| r.context.clone()))
+            .filter(|c| c != "*" && !c.is_empty())
+            .collect();
+        contexts.sort();
+        contexts.dedup();
+        contexts
+    }
+}
+
+pub fn modified_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// AHK key name of what macro emits, if it is a single key press which
+/// can be used as hotkey.
+pub fn trigger_of(m: &Macro) -> Option<String> {
+    match m {
+        Macro::Media(code) => Some(match code {
+            MediaCode::Next => "Media_Next",
+            MediaCode::Previous => "Media_Prev",
+            MediaCode::Stop => "Media_Stop",
+            MediaCode::Play => "Media_Play_Pause",
+            MediaCode::Mute => "Volume_Mute",
+            MediaCode::VolumeUp => "Volume_Up",
+            MediaCode::VolumeDown => "Volume_Down",
+            MediaCode::Favorites => "Browser_Favorites",
+            MediaCode::Calculator => "Launch_App2",
+            MediaCode::WebPageHome => "Browser_Home",
+            MediaCode::WebPageBack => "Browser_Back",
+            MediaCode::WebPageForward => "Browser_Forward",
+            _ => return None,
+        }.to_string()),
+        Macro::Keyboard(KeyboardEvent(_, accords)) => {
+            // Modifiers are ignored: hotkeys are registered with `*`.
+            let [accord] = accords.as_slice() else { return None };
+            let Some(Code::WellKnown(code)) = accord.code else { return None };
+            let name = code.to_string();
+            let value = code as u8;
+            Some(match code {
+                _ if (WellKnownCode::A as u8..=WellKnownCode::Z as u8).contains(&value) => name,
+                _ if (WellKnownCode::N1 as u8..=WellKnownCode::N0 as u8).contains(&value) => name,
+                _ if (WellKnownCode::F1 as u8..=WellKnownCode::F12 as u8).contains(&value)
+                    || (WellKnownCode::F13 as u8..=WellKnownCode::F24 as u8).contains(&value) => name.to_uppercase(),
+                WellKnownCode::Enter => "Enter".into(),
+                WellKnownCode::Escape => "Escape".into(),
+                WellKnownCode::Backspace => "Backspace".into(),
+                WellKnownCode::Tab => "Tab".into(),
+                WellKnownCode::Space => "Space".into(),
+                WellKnownCode::Insert => "Insert".into(),
+                WellKnownCode::Delete => "Delete".into(),
+                WellKnownCode::Home => "Home".into(),
+                WellKnownCode::End => "End".into(),
+                WellKnownCode::PageUp => "PgUp".into(),
+                WellKnownCode::PageDown => "PgDn".into(),
+                WellKnownCode::Up => "Up".into(),
+                WellKnownCode::Down => "Down".into(),
+                WellKnownCode::Left => "Left".into(),
+                WellKnownCode::Right => "Right".into(),
+                WellKnownCode::PrintScreen => "PrintScreen".into(),
+                WellKnownCode::ScrollLock => "ScrollLock".into(),
+                WellKnownCode::Pause => "Pause".into(),
+                _ => return None,
+            })
+        }
+        Macro::Mouse(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\
+; comment
+[Settings]
+HoldMs=400
+ReleaseMs=90
+
+[Cursors]
+14,8_28x15-E5642BBB_28x15-394E865A=scrub
+
+[Rules]
+1=Media_Next|scrub|scrub 5
+2=Media_Prev | * | send {Up}
+";
+
+    #[test]
+    fn parse_and_write_back() {
+        let rules = AhkRules::parse(SAMPLE);
+        assert_eq!(rules.hold_ms, 400);
+        assert_eq!(rules.release_ms, 90);
+        assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
+        assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
+        assert_eq!(AhkRules::parse(&rules.to_text()), rules);
+    }
+
+    #[test]
+    fn utf16_file_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ch57x-gui-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("knob_rules.ini");
+        let mut rules = AhkRules::parse(SAMPLE);
+        rules.cursors.push(("1,1_x".into(), "日本語".into()));
+        rules.save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..2], &[0xff, 0xfe]);
+        assert_eq!(AhkRules::load(&path).unwrap(), rules);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rule_errors() {
+        let rule = |action: &str| Rule { trigger: "F13".into(), context: "*".into(), action: action.into() };
+        assert_eq!(rule("scrub -5").error(), None);
+        assert_eq!(rule("send ^{Down}").error(), None);
+        assert!(rule("scrub x").error().is_some());
+        assert!(rule("send").error().is_some());
+        assert!(rule("jump 3").error().is_some());
+    }
+
+    #[test]
+    fn triggers() {
+        let t = |s: &str| trigger_of(&s.parse().unwrap());
+        assert_eq!(t("next").as_deref(), Some("Media_Next"));
+        assert_eq!(t("previous").as_deref(), Some("Media_Prev"));
+        assert_eq!(t("f13").as_deref(), Some("F13"));
+        assert_eq!(t("ctrl-f13").as_deref(), Some("F13"));
+        assert_eq!(t("a").as_deref(), Some("a"));
+        assert_eq!(t("pagedown").as_deref(), Some("PgDn"));
+        assert_eq!(t("a,b"), None);
+        assert_eq!(t("click(left)"), None);
+        assert_eq!(t("ctrl"), None);
+    }
+}

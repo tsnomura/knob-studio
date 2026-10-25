@@ -1,22 +1,30 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ahk;
+mod keymap;
+mod settings;
+
+use std::collections::HashSet;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow};
 use ch57x_keyboard_tool::capture::{CaptureSession, Control, Source};
-use ch57x_keyboard_tool::config::{Config, KeyboardModel, Knob, Layer, Orientation};
+use ch57x_keyboard_tool::config::{Config, KeyboardModel};
 use ch57x_keyboard_tool::device;
 use ch57x_keyboard_tool::keyboard::{
     Macro, MediaCode, MouseAction, MouseButton, MouseButtons, MouseEvent, MouseModifier,
 };
 use ch57x_keyboard_tool::options::DevelOptions;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use strum::IntoEnumIterator as _;
+
+use crate::ahk::{ActionKind, AhkRules, Rule, trigger_of};
+use crate::keymap::{KNOB_ACTIONS, Keymap, SlotRef, macro_text, parse_slot};
+use crate::settings::Settings;
 
 slint::include_modules!();
 
@@ -26,28 +34,6 @@ const MODELS: [Option<KeyboardModel>; 4] = [
     Some(KeyboardModel::Ch57x_2),
     Some(KeyboardModel::Ch57x_3),
 ];
-const KNOB_ACTIONS: [&str; 3] = ["左回し", "押す", "右回し"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlotRef {
-    /// Button index in display order.
-    Button(usize),
-    /// Knob index and action (ccw, press, cw).
-    Knob(usize, usize),
-}
-
-impl SlotRef {
-    fn label(self) -> String {
-        match self {
-            SlotRef::Button(i) => format!("ボタン {}", i + 1),
-            SlotRef::Knob(k, a) => format!("ノブ{} {}", k + 1, KNOB_ACTIONS[a]),
-        }
-    }
-
-    fn is_rotation(self) -> bool {
-        matches!(self, SlotRef::Knob(_, 0 | 2))
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -57,220 +43,158 @@ enum Activity {
     Uploading,
 }
 
-/// Layer with macros as text, so invalid input can be kept while editing.
-#[derive(Debug, Clone, Default)]
-struct LayerText {
-    /// Display order: rows as written in config.
-    buttons: Vec<String>,
-    knobs: Vec<[String; 3]>,
+/// Opened AHK rules file.
+struct AhkDoc {
+    path: PathBuf,
+    rules: AhkRules,
+    /// Modification time when file was loaded or saved.
+    mtime: Option<SystemTime>,
+    dirty: bool,
+    /// Cursors deleted here, so they are not merged back from file.
+    deleted_cursors: HashSet<String>,
+    warned_external_change: bool,
 }
 
-struct State {
-    path: Option<PathBuf>,
-    model: Option<KeyboardModel>,
-    orientation: Orientation,
-    rows: u8,
-    columns: u8,
-    knobs: u8,
-    layers: Vec<LayerText>,
-    layer: usize,
+impl AhkDoc {
+    fn load(path: PathBuf) -> Result<Self> {
+        let rules = AhkRules::load(&path)?;
+        Ok(Self {
+            mtime: ahk::modified_time(&path),
+            path,
+            rules,
+            dirty: false,
+            deleted_cursors: HashSet::new(),
+            warned_external_change: false,
+        })
+    }
+
+    fn changed_on_disk(&self) -> bool {
+        ahk::modified_time(&self.path) != self.mtime
+    }
+
+    /// Saves rules, keeping cursors AHK registered meanwhile.
+    fn save(&mut self) -> Result<usize> {
+        let mut merged = 0;
+        if self.changed_on_disk() && let Ok(disk) = AhkRules::load(&self.path) {
+            for (signature, context) in disk.cursors {
+                let known = self.rules.cursors.iter().any(|(s, _)| *s == signature);
+                if !known && !self.deleted_cursors.contains(&signature) {
+                    self.rules.cursors.push((signature, context));
+                    merged += 1;
+                }
+            }
+        }
+        self.rules.save(&self.path)?;
+        self.mtime = ahk::modified_time(&self.path);
+        self.dirty = false;
+        self.deleted_cursors.clear();
+        self.warned_external_change = false;
+        Ok(merged)
+    }
+}
+
+struct App {
+    keymap: Keymap,
     selected: Option<SlotRef>,
-    dirty: bool,
     activity: Activity,
     log: Vec<String>,
+    ahk: Option<AhkDoc>,
+    selected_rule: Option<usize>,
+    selected_cursor: Option<usize>,
+    settings: Settings,
 }
 
-fn macro_text(m: &Option<Macro>) -> String {
-    m.as_ref().map_or(String::new(), |m| m.to_string())
-}
-
-fn parse_slot(text: &str) -> Result<Option<Macro>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Macro::from_str(text).map(Some).map_err(|e| format!("解釈できません: {}", e.input))
-}
-
-impl State {
-    fn new() -> Self {
-        let mut state = Self {
-            path: None,
-            model: Some(KeyboardModel::Ch57x_2),
-            orientation: Orientation::Normal,
-            rows: 0,
-            columns: 0,
-            knobs: 0,
-            layers: vec![],
-            layer: 0,
-            selected: None,
-            dirty: false,
-            activity: Activity::Idle,
-            log: vec![],
-        };
-        state.resize(1, 3, 1, 1);
-        state
-    }
-
-    /// Rows and columns as buttons are drawn.
-    fn display_dims(&self) -> (usize, usize) {
-        if self.orientation.is_horizontal() {
-            (self.rows as usize, self.columns as usize)
-        } else {
-            (self.columns as usize, self.rows as usize)
-        }
-    }
-
-    fn resize(&mut self, rows: u8, columns: u8, knobs: u8, layers: u8) {
-        let (old_rows, old_cols) = self.display_dims();
-        self.rows = rows;
-        self.columns = columns;
-        self.knobs = knobs;
-        let (new_rows, new_cols) = self.display_dims();
-
-        self.layers.resize_with(layers as usize, LayerText::default);
-        for layer in &mut self.layers {
-            // Keep macros at the same row/column.
-            let old = std::mem::take(&mut layer.buttons);
-            layer.buttons = (0..new_rows * new_cols).map(|i| {
-                let (r, c) = (i / new_cols, i % new_cols);
-                if r < old_rows && c < old_cols {
-                    old.get(r * old_cols + c).cloned().unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            }).collect();
-            layer.knobs.resize_with(knobs as usize, Default::default);
-        }
-        self.layer = self.layer.min(self.layers.len() - 1);
-        self.selected = None;
-    }
-
-    fn from_config(config: Config, path: PathBuf) -> Self {
-        let mut state = Self::new();
-        state.path = Some(path);
-        state.model = config.model;
-        state.orientation = config.orientation;
-        state.rows = config.rows;
-        state.columns = config.columns;
-        state.knobs = config.knobs;
-        state.layers = config.layers.iter().map(|layer| LayerText {
-            buttons: layer.buttons.iter().flatten().map(macro_text).collect(),
-            knobs: layer.knobs.iter().map(|k| [macro_text(&k.ccw), macro_text(&k.press), macro_text(&k.cw)]).collect(),
-        }).collect();
-        if state.layers.is_empty() {
-            state.layers.push(LayerText::default());
-        }
-        // Make shape consistent even if config is broken.
-        state.resize(config.rows, config.columns, config.knobs, state.layers.len() as u8);
-        state
-    }
-
-    fn to_config(&self) -> Result<Config, String> {
-        let (_, cols) = self.display_dims();
-        let mut errors = vec![];
-        let mut parse = |layer: usize, slot: SlotRef, text: &str| {
-            parse_slot(text).unwrap_or_else(|e| {
-                errors.push(format!("レイヤー{} {}: {e}", layer + 1, slot.label()));
-                None
-            })
-        };
-
-        let layers = self.layers.iter().enumerate().map(|(l, layer)| Layer {
-            buttons: layer.buttons.chunks(cols.max(1)).enumerate()
-                .map(|(r, row)| row.iter().enumerate()
-                    .map(|(c, text)| parse(l, SlotRef::Button(r * cols + c), text))
-                    .collect())
-                .collect(),
-            knobs: layer.knobs.iter().enumerate().map(|(k, texts)| Knob {
-                ccw: parse(l, SlotRef::Knob(k, 0), &texts[0]),
-                press: parse(l, SlotRef::Knob(k, 1), &texts[1]),
-                cw: parse(l, SlotRef::Knob(k, 2), &texts[2]),
-            }).collect(),
-        }).collect();
-
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
-
-        let config = Config {
-            model: self.model,
-            orientation: self.orientation,
-            rows: self.rows,
-            columns: self.columns,
-            knobs: self.knobs,
-            layers,
-        };
-        // Check limitations of config and keyboard model.
-        let checked = match self.model {
-            Some(model) => device::encode(config.clone(), model).map(|_| ()),
-            None => config.clone().render().map(|_| ()),
-        };
-        checked.map_err(|e| format!("{e:#}"))?;
-        Ok(config)
-    }
-
-    fn slot(&mut self, slot: SlotRef) -> &mut String {
-        let layer = &mut self.layers[self.layer];
-        match slot {
-            SlotRef::Button(i) => &mut layer.buttons[i],
-            SlotRef::Knob(k, a) => &mut layer.knobs[k][a],
-        }
-    }
-
-    /// All slots of current layer, in capture order.
-    fn slots(&self) -> Vec<SlotRef> {
-        let layer = &self.layers[self.layer];
-        (0..layer.buttons.len()).map(SlotRef::Button)
-            .chain((0..layer.knobs.len()).flat_map(|k| (0..3).map(move |a| SlotRef::Knob(k, a))))
-            .collect()
-    }
-
+impl App {
     fn add_log(&mut self, line: String) {
         self.log.push(line);
         let excess = self.log.len().saturating_sub(200);
         self.log.drain(..excess);
     }
+
+    fn rules(&self) -> &[Rule] {
+        self.ahk.as_ref().map_or(&[], |doc| &doc.rules.rules)
+    }
+
+    /// Labels of slots (all layers) which emit trigger.
+    fn trigger_sources(&self, trigger: &str) -> String {
+        let many_layers = self.keymap.layers.len() > 1;
+        self.keymap.layers.iter().enumerate()
+            .flat_map(|(l, layer)| layer.slots().filter_map(move |(slot, text)| {
+                (slot_trigger(text).as_deref() == Some(trigger)).then(|| {
+                    if many_layers { format!("L{} {}", l + 1, slot.label()) } else { slot.label() }
+                })
+            }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn rule_count(&self, trigger: &str) -> usize {
+        self.rules().iter().filter(|r| r.trigger == trigger).count()
+    }
+
+    fn mark_ahk_dirty(&mut self) {
+        if let Some(doc) = &mut self.ahk {
+            doc.dirty = true;
+        }
+    }
 }
 
-fn slot_data(label: String, text: &str) -> SlotData {
+fn slot_trigger(text: &str) -> Option<String> {
+    parse_slot(text).ok().flatten().as_ref().and_then(trigger_of)
+}
+
+fn slot_data(app: &App, slot: SlotRef, text: &str) -> SlotData {
+    // Knob caps are small, knob number matters only if there are several.
+    let label = match slot {
+        SlotRef::Knob(k, a) if app.keymap.knobs > 1 => format!("{} {}", k + 1, KNOB_ACTIONS[a]),
+        SlotRef::Knob(_, a) => KNOB_ACTIONS[a].to_string(),
+        SlotRef::Button(_) => slot.label(),
+    };
     SlotData {
         label: label.into(),
         text: text.into(),
         valid: parse_slot(text).is_ok(),
+        ahk: slot_trigger(text).is_some_and(|t| app.rule_count(&t) > 0),
     }
 }
 
-/// Pushes whole state to UI. Editor text is set only if `update_editor`,
-/// to keep cursor while user types.
-fn refresh(ui: &AppWindow, state: &State, update_editor: bool) {
-    let (rows, cols) = state.display_dims();
-    let layer = &state.layers[state.layer];
+fn string_model(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(items.into_iter().map(SharedString::from).collect::<Vec<_>>()))
+}
 
-    ui.set_file_name(state.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
-    ui.set_dirty(state.dirty);
-    ui.set_model_index(MODELS.iter().position(|m| *m == state.model).unwrap_or(0) as i32);
-    ui.set_cfg_rows(state.rows as i32);
-    ui.set_cfg_columns(state.columns as i32);
-    ui.set_cfg_knobs(state.knobs as i32);
-    ui.set_cfg_layers(state.layers.len() as i32);
+/// Pushes whole state to UI. Editable fields are set only if `update_fields`,
+/// to keep cursor while user types.
+fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
+    let keymap = &app.keymap;
+    let (rows, cols) = keymap.display_dims();
+    let layer = &keymap.layers[keymap.layer];
+
+    ui.set_file_name(keymap.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+    ui.set_dirty(keymap.dirty);
+    let model_index = MODELS.iter().position(|m| *m == keymap.model).unwrap_or(0);
+    ui.set_model_index(model_index as i32);
+    ui.set_model_name(format!("機種: {}", keymap.model.map_or("自動検出".to_string(), |m| m.to_string())).into());
+    ui.set_cfg_rows(keymap.rows as i32);
+    ui.set_cfg_columns(keymap.columns as i32);
+    ui.set_cfg_knobs(keymap.knobs as i32);
+    ui.set_cfg_layers(keymap.layers.len() as i32);
 
     ui.set_grid_rows(rows as i32);
     ui.set_grid_columns(cols as i32);
     let buttons: Vec<SlotData> = layer.buttons.iter().enumerate()
-        .map(|(i, text)| slot_data(SlotRef::Button(i).label(), text))
+        .map(|(i, text)| slot_data(app, SlotRef::Button(i), text))
         .collect();
     ui.set_buttons(ModelRc::new(VecModel::from(buttons)));
     let knobs: Vec<KnobData> = layer.knobs.iter().enumerate().map(|(k, texts)| KnobData {
-        ccw: slot_data(SlotRef::Knob(k, 0).label(), &texts[0]),
-        press: slot_data(SlotRef::Knob(k, 1).label(), &texts[1]),
-        cw: slot_data(SlotRef::Knob(k, 2).label(), &texts[2]),
+        ccw: slot_data(app, SlotRef::Knob(k, 0), &texts[0]),
+        press: slot_data(app, SlotRef::Knob(k, 1), &texts[1]),
+        cw: slot_data(app, SlotRef::Knob(k, 2), &texts[2]),
     }).collect();
     ui.set_knobs(ModelRc::new(VecModel::from(knobs)));
-    ui.set_layer_count(state.layers.len() as i32);
-    ui.set_current_layer(state.layer as i32);
+    ui.set_layer_count(keymap.layers.len() as i32);
+    ui.set_current_layer(keymap.layer as i32);
 
-    let (kind, index, action) = match state.selected {
+    let (kind, index, action) = match app.selected {
         None => (0, 0, 0),
         Some(SlotRef::Button(i)) => (1, i, 0),
         Some(SlotRef::Knob(k, a)) => (2, k, a),
@@ -278,51 +202,114 @@ fn refresh(ui: &AppWindow, state: &State, update_editor: bool) {
     ui.set_selected_kind(kind);
     ui.set_selected_index(index as i32);
     ui.set_selected_action(action as i32);
-    ui.set_selected_label(state.selected.map(SlotRef::label).unwrap_or_default().into());
-    let text = match state.selected {
-        Some(SlotRef::Button(i)) => layer.buttons[i].clone(),
-        Some(SlotRef::Knob(k, a)) => layer.knobs[k][a].clone(),
-        None => String::new(),
-    };
-    if update_editor {
+    ui.set_selected_label(app.selected.map(SlotRef::label).unwrap_or_default().into());
+    let text = app.selected.map(|s| keymap.slot_text(s).to_string()).unwrap_or_default();
+    if update_fields {
         ui.set_editor_text(text.clone().into());
     }
     ui.set_editor_error(parse_slot(&text).err().unwrap_or_default().into());
+    let trigger = slot_trigger(&text).unwrap_or_default();
+    ui.set_selected_rule_count(app.rule_count(&trigger) as i32);
+    ui.set_selected_trigger(trigger.into());
 
-    ui.set_busy(state.activity != Activity::Idle);
-    ui.set_capturing(state.activity == Activity::Capturing);
-    ui.set_recording(state.activity == Activity::Recording);
-    ui.set_log(state.log.join("\n").into());
+    ui.set_busy(app.activity != Activity::Idle);
+    ui.set_capturing(app.activity == Activity::Capturing);
+    ui.set_recording(app.activity == Activity::Recording);
+    ui.set_log(app.log.join("\n").into());
+
+    // AHK rules
+    let doc = app.ahk.as_ref();
+    ui.set_ahk_path(doc.map(|d| d.path.display().to_string()).unwrap_or_default().into());
+    ui.set_ahk_dirty(doc.is_some_and(|d| d.dirty));
+    if update_fields && let Some(doc) = doc {
+        ui.set_hold_ms(doc.rules.hold_ms as i32);
+        ui.set_release_ms(doc.rules.release_ms as i32);
+    }
+    let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
+        trigger: rule.trigger.clone().into(),
+        source: app.trigger_sources(&rule.trigger).into(),
+        context: rule.context.clone().into(),
+        action: rule.action.clone().into(),
+        error: rule.error().unwrap_or_default().into(),
+    }).collect();
+    ui.set_rules(ModelRc::new(VecModel::from(rows)));
+    ui.set_selected_rule(app.selected_rule.map_or(-1, |i| i as i32));
+    let rule = app.selected_rule.and_then(|i| app.rules().get(i));
+    if update_fields && let Some(rule) = rule {
+        let (kind, arg) = match rule.parsed_action() {
+            Some((ActionKind::Scrub, arg)) => (0, arg.to_string()),
+            Some((ActionKind::Send, arg)) => (1, arg.to_string()),
+            None => (1, rule.action.clone()),
+        };
+        ui.set_rule_trigger(rule.trigger.clone().into());
+        ui.set_rule_context(rule.context.clone().into());
+        ui.set_rule_kind(kind);
+        ui.set_rule_arg(arg.into());
+    }
+    ui.set_rule_error(rule.and_then(Rule::error).unwrap_or_default().into());
+
+    let mut triggers: Vec<String> = app.keymap.layers.iter()
+        .flat_map(|layer| layer.slots().filter_map(|(_, text)| slot_trigger(text)).collect::<Vec<_>>())
+        .chain(app.rules().iter().map(|r| r.trigger.clone()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    triggers.sort();
+    triggers.dedup();
+    ui.set_trigger_options(string_model(triggers));
+    let contexts = std::iter::once("*".to_string())
+        .chain(doc.map(|d| d.rules.contexts()).unwrap_or_default());
+    ui.set_context_options(string_model(contexts));
+
+    let cursors: Vec<CursorRow> = doc.map(|d| d.rules.cursors.iter().map(|(signature, context)| CursorRow {
+        signature: signature.clone().into(),
+        context: context.clone().into(),
+    }).collect()).unwrap_or_default();
+    ui.set_cursors(ModelRc::new(VecModel::from(cursors)));
+    ui.set_selected_cursor(app.selected_cursor.map_or(-1, |i| i as i32));
+    if update_fields && let Some((_, context)) = app.selected_cursor.and_then(|i| doc?.rules.cursors.get(i)) {
+        ui.set_cursor_context(context.clone().into());
+    }
 }
 
-type Shared = Arc<Mutex<State>>;
+type Shared = Arc<Mutex<App>>;
 
 /// Runs `f` on UI thread with state, then refreshes UI.
-fn post(ui: &slint::Weak<AppWindow>, state: &Shared, update_editor: bool, f: impl FnOnce(&AppWindow, &mut State) + Send + 'static) {
+fn post(ui: &slint::Weak<AppWindow>, state: &Shared, update_fields: bool, f: impl FnOnce(&AppWindow, &mut App) + Send + 'static) {
     let state = state.clone();
     let _ = ui.upgrade_in_event_loop(move |ui| {
-        let mut state = state.lock().unwrap();
-        f(&ui, &mut state);
-        refresh(&ui, &state, update_editor);
+        let mut app = state.lock().unwrap();
+        f(&ui, &mut app);
+        refresh(&ui, &app, update_fields);
     });
 }
 
-fn load_file(path: &Path) -> Result<Config> {
+fn load_mapping(path: &Path) -> Result<Config> {
     let file = std::fs::File::open(path).context("ファイルを開けません")?;
     ch57x_keyboard_tool::load_config(BufReader::new(file))
 }
 
-fn save_to(state: &mut State, path: PathBuf) -> Result<(), String> {
-    let config = state.to_config()?;
+fn save_mapping(app: &mut App, path: PathBuf) -> Result<(), String> {
+    let config = app.keymap.to_config()?;
     std::fs::write(&path, config.to_yaml("Saved with ch57x-gui."))
         .map_err(|e| format!("保存できません: {e}"))?;
-    state.path = Some(path);
-    state.dirty = false;
+    app.keymap.path = Some(path.clone());
+    app.keymap.dirty = false;
+    app.settings.mapping_path = Some(path);
+    app.settings.save();
     Ok(())
 }
 
 fn yaml_dialog() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("YAML", &["yaml", "yml"])
+}
+
+fn confirm_discard(what: &str) -> bool {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("未保存の変更")
+        .set_description(format!("{what}に未保存の変更があります。破棄しますか？"))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show() == rfd::MessageDialogResult::Yes
 }
 
 fn poll_control(control: &AtomicU8) -> Option<Control> {
@@ -337,16 +324,40 @@ fn main() -> Result<()> {
     env_logger::init();
 
     let ui = AppWindow::new()?;
-    let state: Shared = Arc::new(Mutex::new(State::new()));
+    let settings = Settings::load();
+    let state: Shared = Arc::new(Mutex::new(App {
+        keymap: Keymap::new(),
+        selected: None,
+        activity: Activity::Idle,
+        log: vec![],
+        ahk: None,
+        selected_rule: None,
+        selected_cursor: None,
+        settings: settings.clone(),
+    }));
     let control = Arc::new(AtomicU8::new(0));
     let target = device::target_vid_pid(&DevelOptions::default());
 
-    // Open file given on command line.
-    if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
-        let mut s = state.lock().unwrap();
-        match load_file(&path) {
-            Ok(config) => *s = State::from_config(config, path),
-            Err(e) => s.add_log(format!("{}: {e:#}", path.display())),
+    // Open file given on command line, or the one used last time.
+    {
+        let mut app = state.lock().unwrap();
+        let mapping = std::env::args_os().nth(1).map(PathBuf::from)
+            .or_else(|| settings.mapping_path.clone().filter(|p| p.exists()));
+        if let Some(path) = mapping {
+            match load_mapping(&path) {
+                Ok(config) => {
+                    app.keymap = Keymap::from_config(config, path.clone());
+                    app.settings.mapping_path = Some(path);
+                    app.settings.save();
+                }
+                Err(e) => app.add_log(format!("{}: {e:#}", path.display())),
+            }
+        }
+        if let Some(path) = settings.ahk_rules_path.clone().filter(|p| p.exists()) {
+            match AhkDoc::load(path) {
+                Ok(doc) => app.ahk = Some(doc),
+                Err(e) => app.add_log(format!("{e:#}")),
+            }
         }
     }
 
@@ -357,86 +368,126 @@ fn main() -> Result<()> {
 
     let weak = ui.as_weak();
 
-    ui.on_open_file({
-        let (weak, state) = (weak.clone(), state.clone());
-        move || {
-            let ui = weak.unwrap();
-            let Some(path) = yaml_dialog().pick_file() else { return };
-            let mut s = state.lock().unwrap();
-            match load_file(&path) {
-                Ok(config) => {
-                    *s = State::from_config(config, path.clone());
-                    ui.set_status(format!("{} を開きました。", path.display()).into());
-                }
-                Err(e) => ui.set_status(format!("開けません: {e:#}").into()),
+    // Runs `f` with UI and state on UI thread callbacks.
+    macro_rules! with_app {
+        (|$ui:ident, $app:ident $(, $arg:ident)*| $body:block) => {{
+            let (weak, state) = (weak.clone(), state.clone());
+            move |$($arg),*| {
+                let $ui = weak.unwrap();
+                let mut guard = state.lock().unwrap();
+                let $app: &mut App = &mut guard;
+                $body
             }
-            refresh(&ui, &s, true);
-        }
-    });
+        }};
+    }
 
-    let save_as = {
-        let (weak, state) = (weak.clone(), state.clone());
-        move || {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let mut dialog = yaml_dialog().set_file_name("mapping.yaml");
-            if let Some(dir) = s.path.as_deref().and_then(Path::parent) {
-                dialog = dialog.set_directory(dir);
-            }
-            let Some(path) = dialog.save_file() else { return };
-            match save_to(&mut s, path.clone()) {
-                Ok(()) => ui.set_status(format!("{} に保存しました。", path.display()).into()),
-                Err(e) => ui.set_status(format!("保存できません:\n{e}").into()),
-            }
-            refresh(&ui, &s, false);
+    ui.on_new_file(with_app!(|ui, app| {
+        if app.keymap.dirty && !confirm_discard("割り当て") {
+            return;
         }
-    };
+        app.keymap = Keymap::new();
+        app.selected = None;
+        ui.set_status("新しい割り当てを作りました。".into());
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_open_file(with_app!(|ui, app| {
+        if app.keymap.dirty && !confirm_discard("割り当て") {
+            return;
+        }
+        let Some(path) = yaml_dialog().pick_file() else { return };
+        match load_mapping(&path) {
+            Ok(config) => {
+                app.keymap = Keymap::from_config(config, path.clone());
+                app.selected = None;
+                app.settings.mapping_path = Some(path.clone());
+                app.settings.save();
+                ui.set_status(format!("{} を開きました。", path.display()).into());
+            }
+            Err(e) => ui.set_status(format!("開けません: {e:#}").into()),
+        }
+        refresh(&ui, app, true);
+    }));
+
+    let save_as = with_app!(|ui, app| {
+        let mut dialog = yaml_dialog().set_file_name("mapping.yaml");
+        if let Some(dir) = app.keymap.path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        match save_mapping(app, path.clone()) {
+            Ok(()) => ui.set_status(format!("{} に保存しました。", path.display()).into()),
+            Err(e) => ui.set_status(format!("保存できません: {e}").into()),
+        }
+        refresh(&ui, app, false);
+    });
     ui.on_save_file_as(save_as.clone());
 
     ui.on_save_file({
         let (weak, state) = (weak.clone(), state.clone());
         move || {
             let ui = weak.unwrap();
-            let path = state.lock().unwrap().path.clone();
+            let path = state.lock().unwrap().keymap.path.clone();
             let Some(path) = path else { return save_as() };
-            let mut s = state.lock().unwrap();
-            match save_to(&mut s, path.clone()) {
+            let mut app = state.lock().unwrap();
+            match save_mapping(&mut app, path.clone()) {
                 Ok(()) => ui.set_status(format!("{} に保存しました。", path.display()).into()),
-                Err(e) => ui.set_status(format!("保存できません:\n{e}").into()),
+                Err(e) => ui.set_status(format!("保存できません: {e}").into()),
             }
-            refresh(&ui, &s, false);
+            refresh(&ui, &app, false);
         }
+    });
+
+    // Asks about unsaved changes and quits if allowed.
+    let try_quit = {
+        let state = state.clone();
+        move || {
+            let app = state.lock().unwrap();
+            let ok = (!app.keymap.dirty || confirm_discard("割り当て"))
+                && (!app.ahk.as_ref().is_some_and(|d| d.dirty) || confirm_discard("AHK ルール"));
+            if ok {
+                let _ = slint::quit_event_loop();
+            }
+            ok
+        }
+    };
+    ui.on_quit({
+        let try_quit = try_quit.clone();
+        move || { try_quit(); }
+    });
+    ui.window().on_close_requested(move || {
+        if try_quit() { CloseRequestResponse::HideWindow } else { CloseRequestResponse::KeepWindowShown }
     });
 
     ui.on_upload({
         let (weak, state) = (weak.clone(), state.clone());
         move || {
             let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let config = match s.to_config() {
+            let mut app = state.lock().unwrap();
+            let config = match app.keymap.to_config() {
                 Ok(config) => config,
                 Err(e) => {
-                    ui.set_status(format!("書き込めません:\n{e}").into());
+                    ui.set_status(format!("書き込めません: {}", e.replace('\n', " / ")).into());
                     return;
                 }
             };
-            s.activity = Activity::Uploading;
+            app.activity = Activity::Uploading;
             ui.set_status("書き込み中…".into());
-            refresh(&ui, &s, false);
+            refresh(&ui, &app, false);
 
             let (weak, state) = (weak.clone(), state.clone());
             std::thread::spawn(move || {
                 let result = device::upload(config, &DevelOptions::default());
-                post(&weak, &state, false, move |ui, s| {
-                    s.activity = Activity::Idle;
+                post(&weak, &state, false, move |ui, app| {
+                    app.activity = Activity::Idle;
                     match result {
                         Ok(model) => {
                             ui.set_status(format!("書き込みました（{model}）。").into());
-                            s.add_log(format!("upload: ok ({model})"));
+                            app.add_log(format!("upload: ok ({model})"));
                         }
                         Err(e) => {
                             ui.set_status(format!("書き込みに失敗しました: {e:#}").into());
-                            s.add_log(format!("upload: {e:#}"));
+                            app.add_log(format!("upload: {e:#}"));
                         }
                     }
                 });
@@ -448,17 +499,17 @@ fn main() -> Result<()> {
         let (weak, state, control, target) = (weak.clone(), state.clone(), control.clone(), target.clone());
         move || {
             let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            if s.activity != Activity::Idle {
+            let mut app = state.lock().unwrap();
+            if app.activity != Activity::Idle {
                 return;
             }
-            s.activity = Activity::Capturing;
-            s.selected = None;
-            let slots = s.slots();
-            let layer = s.layer;
+            app.activity = Activity::Capturing;
+            app.selected = None;
+            let slots = app.keymap.slots();
+            let layer = app.keymap.layer;
             control.store(0, Ordering::SeqCst);
             ui.set_status(format!("レイヤー {} をキャプチャします。キーボード側もレイヤー {} にしておいてください。", layer + 1, layer + 1).into());
-            refresh(&ui, &s, true);
+            refresh(&ui, &app, true);
 
             let (weak, state, control, target) = (weak.clone(), state.clone(), control.clone(), target.clone());
             std::thread::spawn(move || {
@@ -480,27 +531,27 @@ fn main() -> Result<()> {
                         let Some(captured) = session.capture_action(slot.is_rotation(), &mut || poll_control(&control))? else {
                             return Ok(false);
                         };
-                        post(&weak, &state, false, move |_, s| {
-                            *s.slot(slot) = macro_text(&captured.macro_);
-                            s.dirty = true;
-                            s.add_log(format!("capture: {} = {}", slot.label(), macro_text(&captured.macro_)));
+                        post(&weak, &state, false, move |_, app| {
+                            *app.keymap.slot(slot) = macro_text(&captured.macro_);
+                            app.keymap.dirty = true;
+                            app.add_log(format!("capture: {} = {}", slot.label(), macro_text(&captured.macro_)));
                             for warning in captured.warnings {
-                                s.add_log(format!("  ⚠ {warning}"));
+                                app.add_log(format!("  ⚠ {warning}"));
                             }
                         });
                     }
                     if let Some(model) = session.detected_model() {
-                        post(&weak, &state, false, move |_, s| {
-                            if s.model.is_none() {
-                                s.model = Some(model);
+                        post(&weak, &state, false, move |_, app| {
+                            if app.keymap.model.is_none() {
+                                app.keymap.model = Some(model);
                             }
                         });
                     }
                     Ok(true)
                 })();
 
-                post(&weak, &state, true, move |ui, s| {
-                    s.activity = Activity::Idle;
+                post(&weak, &state, true, move |ui, app| {
+                    app.activity = Activity::Idle;
                     ui.set_status(match result {
                         Ok(true) => "キャプチャが完了しました。必要なら保存してください。".to_string(),
                         Ok(false) => "キャプチャを中止しました（それまでの結果は反映済み）。".to_string(),
@@ -528,33 +579,33 @@ fn main() -> Result<()> {
         let (weak, state, control, target) = (weak.clone(), state.clone(), control.clone(), target.clone());
         move |append| {
             let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let Some(slot) = s.selected else { return };
-            if s.activity != Activity::Idle {
+            let mut app = state.lock().unwrap();
+            let Some(slot) = app.selected else { return };
+            if app.activity != Activity::Idle {
                 return;
             }
-            s.activity = Activity::Recording;
+            app.activity = Activity::Recording;
             control.store(0, Ordering::SeqCst);
-            refresh(&ui, &s, false);
+            refresh(&ui, &app, false);
 
             let (weak, state, control, target) = (weak.clone(), state.clone(), control.clone(), target.clone());
             std::thread::spawn(move || {
                 let result = CaptureSession::new(Source::OtherKeyboards(target), Duration::from_millis(600))
                     .and_then(|mut session| session.capture_action(false, &mut || poll_control(&control)));
-                post(&weak, &state, true, move |ui, s| {
-                    s.activity = Activity::Idle;
+                post(&weak, &state, true, move |ui, app| {
+                    app.activity = Activity::Idle;
                     match result {
                         Ok(Some(captured)) => {
                             let Some(m) = captured.macro_ else { return };
-                            let text = s.slot(slot);
+                            let text = app.keymap.slot(slot);
                             *text = if append && matches!(parse_slot(text), Ok(Some(Macro::Keyboard(_)))) {
                                 format!("{},{m}", text.trim())
                             } else {
                                 m.to_string()
                             };
-                            s.dirty = true;
+                            app.keymap.dirty = true;
                             for warning in captured.warnings {
-                                s.add_log(format!("  ⚠ {warning}"));
+                                app.add_log(format!("  ⚠ {warning}"));
                             }
                         }
                         Ok(None) => {}
@@ -565,91 +616,55 @@ fn main() -> Result<()> {
         }
     });
 
-    ui.on_apply_layout({
-        let (weak, state) = (weak.clone(), state.clone());
-        move |rows, columns, knobs, layers| {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            s.resize(rows as u8, columns as u8, knobs as u8, layers as u8);
-            s.dirty = true;
-            refresh(&ui, &s, true);
-        }
-    });
+    ui.on_apply_layout(with_app!(|ui, app, model, rows, columns, knobs, layers| {
+        app.keymap.model = MODELS[model as usize];
+        app.keymap.resize(rows as u8, columns as u8, knobs as u8, layers as u8);
+        app.keymap.dirty = true;
+        app.selected = None;
+        refresh(&ui, app, true);
+    }));
 
-    ui.on_model_changed({
-        let state = state.clone();
-        move |index| {
-            let mut s = state.lock().unwrap();
-            s.model = MODELS[index as usize];
-            s.dirty = true;
-        }
-    });
+    ui.on_set_layer(with_app!(|ui, app, layer| {
+        app.keymap.layer = layer as usize;
+        refresh(&ui, app, true);
+    }));
 
-    ui.on_set_layer({
-        let (weak, state) = (weak.clone(), state.clone());
-        move |layer| {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            s.layer = layer as usize;
-            refresh(&ui, &s, true);
+    ui.on_select(with_app!(|ui, app, kind, index, action| {
+        if app.activity != Activity::Idle {
+            return;
         }
-    });
+        app.selected = Some(match kind {
+            1 => SlotRef::Button(index as usize),
+            _ => SlotRef::Knob(index as usize, action as usize),
+        });
+        refresh(&ui, app, true);
+    }));
 
-    ui.on_select({
-        let (weak, state) = (weak.clone(), state.clone());
-        move |kind, index, action| {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            if s.activity != Activity::Idle {
-                return;
-            }
-            s.selected = Some(match kind {
-                1 => SlotRef::Button(index as usize),
-                _ => SlotRef::Knob(index as usize, action as usize),
-            });
-            refresh(&ui, &s, true);
-        }
-    });
+    ui.on_editor_edited(with_app!(|ui, app, text| {
+        let Some(slot) = app.selected else { return };
+        *app.keymap.slot(slot) = text.to_string();
+        app.keymap.dirty = true;
+        refresh(&ui, app, false);
+    }));
 
-    ui.on_editor_edited({
-        let (weak, state) = (weak.clone(), state.clone());
-        move |text| {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let Some(slot) = s.selected else { return };
-            *s.slot(slot) = text.to_string();
-            s.dirty = true;
-            refresh(&ui, &s, false);
-        }
-    });
+    ui.on_clear_slot(with_app!(|ui, app| {
+        let Some(slot) = app.selected else { return };
+        app.keymap.slot(slot).clear();
+        app.keymap.dirty = true;
+        refresh(&ui, app, true);
+    }));
 
     // Sets macro of selected slot from builder.
-    let set_selected = {
-        let (weak, state) = (weak.clone(), state.clone());
-        move |result: Result<Macro, String>| {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let Some(slot) = s.selected else { return };
-            match result {
-                Ok(m) => {
-                    *s.slot(slot) = m.to_string();
-                    s.dirty = true;
-                    refresh(&ui, &s, true);
-                }
-                Err(e) => ui.set_status(e.into()),
+    let set_selected = with_app!(|ui, app, result| {
+        let result: Result<Macro, String> = result;
+        let Some(slot) = app.selected else { return };
+        match result {
+            Ok(m) => {
+                *app.keymap.slot(slot) = m.to_string();
+                app.keymap.dirty = true;
+                refresh(&ui, app, true);
             }
-        }
-    };
-
-    ui.on_clear_slot({
-        let (weak, state) = (weak.clone(), state.clone());
-        move || {
-            let ui = weak.unwrap();
-            let mut s = state.lock().unwrap();
-            let Some(slot) = s.selected else { return };
-            s.slot(slot).clear();
-            s.dirty = true;
-            refresh(&ui, &s, true);
+            Err(e) => ui.set_status(e.into()),
         }
     });
 
@@ -685,80 +700,176 @@ fn main() -> Result<()> {
         set_selected(action.map(|a| Macro::Mouse(MouseEvent(a, modifier))));
     });
 
+    // AHK rules
+
+    ui.on_ahk_open(with_app!(|ui, app| {
+        if app.ahk.as_ref().is_some_and(|d| d.dirty) && !confirm_discard("AHK ルール") {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new().add_filter("AHK ルール", &["ini"]).set_file_name("knob_rules.ini");
+        if let Some(dir) = app.ahk.as_ref().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.pick_file() else { return };
+        match AhkDoc::load(path.clone()) {
+            Ok(doc) => {
+                app.ahk = Some(doc);
+                app.selected_rule = None;
+                app.selected_cursor = None;
+                app.settings.ahk_rules_path = Some(path.clone());
+                app.settings.save();
+                ui.set_status(format!("{} を開きました。", path.display()).into());
+            }
+            Err(e) => ui.set_status(format!("開けません: {e:#}").into()),
+        }
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_ahk_save(with_app!(|ui, app| {
+        let Some(doc) = &mut app.ahk else { return };
+        let errors: Vec<String> = doc.rules.rules.iter().enumerate()
+            .filter_map(|(i, r)| r.error().map(|e| format!("ルール {}: {e}", i + 1)))
+            .collect();
+        if !errors.is_empty() {
+            ui.set_status(format!("保存できません: {}", errors.join(" / ")).into());
+            return;
+        }
+        match doc.save() {
+            Ok(merged) => {
+                let note = if merged > 0 { format!("（AHK が登録したカーソル {merged} 件を取り込みました）") } else { String::new() };
+                ui.set_status(format!("AHK ルールを保存しました。AHK は自動で再読み込みします。{note}").into());
+            }
+            Err(e) => ui.set_status(format!("保存できません: {e:#}").into()),
+        }
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_ahk_reload(with_app!(|ui, app| {
+        let Some(path) = app.ahk.as_ref().map(|d| d.path.clone()) else { return };
+        if app.ahk.as_ref().is_some_and(|d| d.dirty) && !confirm_discard("AHK ルール") {
+            return;
+        }
+        match AhkDoc::load(path) {
+            Ok(doc) => {
+                app.ahk = Some(doc);
+                app.selected_rule = None;
+                app.selected_cursor = None;
+                ui.set_status("AHK ルールを再読み込みしました。".into());
+            }
+            Err(e) => ui.set_status(format!("{e:#}").into()),
+        }
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_ahk_settings_edited(with_app!(|ui, app| {
+        let Some(doc) = &mut app.ahk else { return };
+        doc.rules.hold_ms = ui.get_hold_ms().max(0) as u32;
+        doc.rules.release_ms = ui.get_release_ms().max(0) as u32;
+        doc.dirty = true;
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_rule_select(with_app!(|ui, app, index| {
+        app.selected_rule = Some(index as usize);
+        app.selected_cursor = None;
+        refresh(&ui, app, true);
+    }));
+
+    let add_rule = |app: &mut App, trigger: String| {
+        let Some(doc) = &mut app.ahk else { return };
+        doc.rules.rules.push(Rule { trigger, context: "*".into(), action: "send {Down}".into() });
+        app.selected_rule = Some(doc.rules.rules.len() - 1);
+        app.selected_cursor = None;
+        app.mark_ahk_dirty();
+    };
+
+    ui.on_rule_add(with_app!(|ui, app| {
+        add_rule(app, String::new());
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_rule_add_for_selected(with_app!(|ui, app| {
+        let Some(trigger) = app.selected.and_then(|s| slot_trigger(app.keymap.slot_text(s))) else { return };
+        add_rule(app, trigger);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_rule_delete(with_app!(|ui, app| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
+        doc.rules.rules.remove(index);
+        doc.dirty = true;
+        app.selected_rule = None;
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_rule_move(with_app!(|ui, app, delta| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
+        let target = index as i32 + delta;
+        if target < 0 || target as usize >= doc.rules.rules.len() {
+            return;
+        }
+        doc.rules.rules.swap(index, target as usize);
+        doc.dirty = true;
+        app.selected_rule = Some(target as usize);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_rule_edited(with_app!(|ui, app| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
+        let kind = if ui.get_rule_kind() == 0 { "scrub" } else { "send" };
+        let rule = &mut doc.rules.rules[index];
+        rule.trigger = ui.get_rule_trigger().trim().to_string();
+        rule.context = ui.get_rule_context().trim().to_string();
+        rule.action = format!("{kind} {}", ui.get_rule_arg().trim());
+        doc.dirty = true;
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_cursor_select(with_app!(|ui, app, index| {
+        app.selected_cursor = Some(index as usize);
+        app.selected_rule = None;
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_cursor_edited(with_app!(|ui, app| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_cursor) else { return };
+        doc.rules.cursors[index].1 = ui.get_cursor_context().trim().to_string();
+        doc.dirty = true;
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_cursor_delete(with_app!(|ui, app| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_cursor) else { return };
+        let (signature, _) = doc.rules.cursors.remove(index);
+        doc.deleted_cursors.insert(signature);
+        doc.dirty = true;
+        app.selected_cursor = None;
+        refresh(&ui, app, true);
+    }));
+
+    // AHK registers cursors by itself, follow file changes.
+    let watcher = Timer::default();
+    watcher.start(TimerMode::Repeated, Duration::from_secs(1), with_app!(|ui, app| {
+        let Some(doc) = &mut app.ahk else { return };
+        if !doc.changed_on_disk() {
+            return;
+        }
+        if doc.dirty {
+            if !doc.warned_external_change {
+                doc.warned_external_change = true;
+                ui.set_status("AHK ルールファイルが外部で変更されました。保存すると、追加されたカーソルは取り込まれます。".into());
+            }
+            return;
+        }
+        match AhkDoc::load(doc.path.clone()) {
+            Ok(new_doc) => {
+                *doc = new_doc;
+                app.add_log("ahk: ルールファイルの変更を読み込みました".into());
+                refresh(&ui, app, true);
+            }
+            Err(e) => app.add_log(format!("ahk: {e:#}")),
+        }
+    }));
+
     ui.run().map_err(|e| anyhow!(e))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config(yaml: &str) -> Config {
-        ch57x_keyboard_tool::load_config(yaml.as_bytes()).unwrap()
-    }
-
-    const YAML: &str = "
-        model: ch57x-2
-        orientation: normal
-        rows: 1
-        columns: 3
-        knobs: 1
-        layers:
-          - buttons:
-              - [\"ctrl\", null, \"shift\"]
-            knobs:
-              - ccw: \"previous\"
-                press: \"click(left)\"
-                cw: \"next\"
-    ";
-
-    #[test]
-    fn config_round_trip() {
-        let state = State::from_config(config(YAML), PathBuf::from("x.yaml"));
-        assert_eq!(state.layers[0].buttons, ["ctrl", "", "shift"]);
-        assert_eq!(state.layers[0].knobs[0], ["previous", "click(left)", "next"]);
-
-        let yaml = state.to_config().unwrap().to_yaml("");
-        let again = State::from_config(config(&yaml), PathBuf::from("x.yaml"));
-        assert_eq!(again.layers[0].buttons, state.layers[0].buttons);
-        assert_eq!(again.layers[0].knobs, state.layers[0].knobs);
-    }
-
-    #[test]
-    fn invalid_slot_is_reported() {
-        let mut state = State::from_config(config(YAML), PathBuf::from("x.yaml"));
-        *state.slot(SlotRef::Button(1)) = "ctrl-nosuchkey".to_string();
-        let err = state.to_config().unwrap_err();
-        assert!(err.contains("ボタン 2"), "{err}");
-    }
-
-    #[test]
-    fn model_limits_are_checked() {
-        let mut state = State::from_config(config(YAML), PathBuf::from("x.yaml"));
-        // ch57x-2 supports at most 5 keys in sequence.
-        *state.slot(SlotRef::Button(1)) = "a,b,c,d,e,f".to_string();
-        assert!(state.to_config().is_err());
-    }
-
-    #[test]
-    fn resize_keeps_positions() {
-        let mut state = State::from_config(config(YAML), PathBuf::from("x.yaml"));
-        state.resize(2, 2, 2, 2);
-        assert_eq!(state.layers.len(), 2);
-        assert_eq!(state.layers[0].buttons, ["ctrl", "", "", ""]);
-        assert_eq!(state.layers[0].knobs.len(), 2);
-        assert_eq!(state.layers[0].knobs[0][0], "previous");
-        state.resize(1, 3, 1, 1);
-        assert_eq!(state.layers[0].buttons, ["ctrl", "", ""]);
-        state.to_config().unwrap();
-    }
-
-    #[test]
-    fn vertical_orientation_uses_transposed_grid() {
-        let yaml = YAML.replace("orientation: normal", "orientation: clockwise")
-            .replace("[\"ctrl\", null, \"shift\"]", "[\"ctrl\"]\n              - [null]\n              - [\"shift\"]");
-        let state = State::from_config(config(&yaml), PathBuf::from("x.yaml"));
-        assert_eq!(state.display_dims(), (3, 1));
-        assert_eq!(state.layers[0].buttons, ["ctrl", "", "shift"]);
-        state.to_config().unwrap();
-    }
 }

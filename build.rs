@@ -1,5 +1,5 @@
 fn main() {
-    // Fixed light style: keyboard drawing uses its own colors.
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-light".into());
+    // Fluent style follows OS light/dark theme.
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).unwrap();
 }
