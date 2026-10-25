@@ -1,0 +1,401 @@
+import { Button, LineEdit, ComboBox, CheckBox, SpinBox, GroupBox, TextEdit, VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+
+export struct SlotData {
+    label: string,
+    text: string,
+    valid: bool,
+}
+
+export struct KnobData {
+    ccw: SlotData,
+    press: SlotData,
+    cw: SlotData,
+}
+
+component KeyCap inherits Rectangle {
+    in property <SlotData> slot;
+    in property <bool> selected;
+    in property <bool> highlighted;
+    in property <bool> round;
+    callback clicked;
+
+    border-radius: round ? self.width / 2 : 8px;
+    border-width: selected ? 3px : 1px;
+    border-color: selected ? #3b82f6 : #555;
+    background: highlighted ? #fbbf24 : (touch.has-hover ? #f4f4f5 : #e4e4e7);
+    drop-shadow-blur: 3px;
+    drop-shadow-color: #00000060;
+    drop-shadow-offset-y: 2px;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        Text {
+            text: slot.label;
+            font-size: 10px;
+            color: #52525b;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: slot.text == "" ? "—" : slot.text;
+            font-size: 13px;
+            font-weight: 600;
+            color: slot.valid ? #18181b : #dc2626;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "ch57x キーボード設定" + (file-name == "" ? "" : " — " + file-name) + (dirty ? " *" : "");
+    min-width: 1120px;
+    min-height: 740px;
+    background: #fafafa;
+
+    // Document
+    in property <string> file-name;
+    in property <bool> dirty;
+    in-out property <int> model-index;
+    in-out property <int> cfg-rows: 1;
+    in-out property <int> cfg-columns: 3;
+    in-out property <int> cfg-knobs: 1;
+    in-out property <int> cfg-layers: 1;
+
+    // Current layer, buttons in display order
+    in property <int> grid-rows;
+    in property <int> grid-columns;
+    in property <[SlotData]> buttons;
+    in property <[KnobData]> knobs;
+    in property <int> layer-count;
+    in property <int> current-layer;
+
+    // Selection: kind 0 = none, 1 = button, 2 = knob
+    in property <int> selected-kind;
+    in property <int> selected-index;
+    in property <int> selected-action;
+    in property <string> selected-label;
+    in-out property <string> editor-text;
+    in property <string> editor-error;
+
+    // Activity
+    in property <bool> busy;
+    in property <bool> capturing;
+    in property <bool> recording;
+    in property <int> capture-kind;
+    in property <int> capture-index;
+    in property <int> capture-action;
+    in property <string> capture-prompt;
+    in property <string> status;
+    in property <string> log;
+
+    in property <[string]> media-names;
+
+    callback open-file();
+    callback save-file();
+    callback save-file-as();
+    callback upload();
+    callback start-capture();
+    callback capture-skip();
+    callback capture-abort();
+    callback apply-layout(int, int, int, int);
+    callback model-changed(int);
+    callback set-layer(int);
+    callback select(int, int, int);
+    callback editor-edited(string);
+    callback clear-slot();
+    callback record-key(bool);
+    callback cancel-record();
+    callback set-media(int);
+    callback set-mouse(int, bool, bool, bool, int, int, int);
+
+    property <length> cell: 96px;
+    property <length> gap: 10px;
+
+    // Keys emitted by macro keyboard or typed while recording must not
+    // trigger focused widgets.
+    sink := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => { accept }
+        key-released(event) => { accept }
+    }
+
+    VerticalLayout {
+        // Toolbar
+        HorizontalBox {
+            alignment: start;
+            Button { text: "開く"; enabled: !busy; clicked => { root.open-file(); } }
+            Button { text: "保存"; enabled: !busy; clicked => { root.save-file(); } }
+            Button { text: "名前を付けて保存"; enabled: !busy; clicked => { root.save-file-as(); } }
+            Rectangle { width: 16px; }
+            Button {
+                text: "キーボードに書き込み";
+                primary: true;
+                enabled: !busy;
+                clicked => { root.upload(); }
+            }
+            Button {
+                text: "キャプチャ（このレイヤー）";
+                enabled: !busy;
+                clicked => {
+                    root.start-capture();
+                    sink.focus();
+                }
+            }
+            Rectangle { width: 16px; }
+            Text { text: "機種"; vertical-alignment: center; }
+            ComboBox {
+                model: ["自動検出", "ch57x-1", "ch57x-2", "ch57x-3"];
+                current-index <=> root.model-index;
+                enabled: !busy;
+                selected(value) => { root.model-changed(self.current-index); }
+            }
+        }
+
+        HorizontalBox {
+            alignment: start;
+            Text { text: "行"; vertical-alignment: center; }
+            SpinBox { minimum: 1; maximum: 5; value <=> root.cfg-rows; enabled: !busy; }
+            Text { text: "列"; vertical-alignment: center; }
+            SpinBox { minimum: 1; maximum: 5; value <=> root.cfg-columns; enabled: !busy; }
+            Text { text: "ノブ"; vertical-alignment: center; }
+            SpinBox { minimum: 0; maximum: 4; value <=> root.cfg-knobs; enabled: !busy; }
+            Text { text: "レイヤー"; vertical-alignment: center; }
+            SpinBox { minimum: 1; maximum: 3; value <=> root.cfg-layers; enabled: !busy; }
+            Button {
+                text: "構成を適用";
+                enabled: !busy;
+                clicked => { root.apply-layout(root.cfg-rows, root.cfg-columns, root.cfg-knobs, root.cfg-layers); }
+            }
+        }
+
+        HorizontalBox {
+            alignment: start;
+            for i in layer-count: Button {
+                text: "レイヤー " + (i + 1);
+                primary: i == root.current-layer;
+                enabled: !busy;
+                clicked => { root.set-layer(i); }
+            }
+        }
+
+        HorizontalBox {
+            vertical-stretch: 1;
+
+            // Keyboard drawing
+            VerticalLayout {
+                alignment: start;
+                horizontal-stretch: 0;
+                Rectangle {
+                    background: #27272a;
+                    border-radius: 16px;
+                    width: board.preferred-width + 40px;
+                    height: board.preferred-height + 40px;
+
+                    board := HorizontalLayout {
+                        x: 20px;
+                        y: 20px;
+                        spacing: 24px;
+
+                        Rectangle {
+                            width: root.grid-columns * (root.cell + root.gap) - root.gap;
+                            height: root.grid-rows * (root.cell + root.gap) - root.gap;
+                            for slot[i] in root.buttons: KeyCap {
+                                x: Math.mod(i, root.grid-columns) * (root.cell + root.gap);
+                                y: Math.floor(i / root.grid-columns) * (root.cell + root.gap);
+                                width: root.cell;
+                                height: root.cell;
+                                slot: slot;
+                                selected: root.selected-kind == 1 && root.selected-index == i;
+                                highlighted: root.capturing && root.capture-kind == 1 && root.capture-index == i;
+                                clicked => { root.select(1, i, 0); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 16px;
+                            alignment: center;
+                            for knob[k] in root.knobs: HorizontalLayout {
+                                spacing: 6px;
+                                KeyCap {
+                                    width: 84px;
+                                    height: 64px;
+                                    slot: knob.ccw;
+                                    selected: root.selected-kind == 2 && root.selected-index == k && root.selected-action == 0;
+                                    highlighted: root.capturing && root.capture-kind == 2 && root.capture-index == k && root.capture-action == 0;
+                                    clicked => { root.select(2, k, 0); }
+                                }
+                                KeyCap {
+                                    width: 96px;
+                                    height: 96px;
+                                    round: true;
+                                    slot: knob.press;
+                                    selected: root.selected-kind == 2 && root.selected-index == k && root.selected-action == 1;
+                                    highlighted: root.capturing && root.capture-kind == 2 && root.capture-index == k && root.capture-action == 1;
+                                    clicked => { root.select(2, k, 1); }
+                                }
+                                KeyCap {
+                                    width: 84px;
+                                    height: 64px;
+                                    slot: knob.cw;
+                                    selected: root.selected-kind == 2 && root.selected-index == k && root.selected-action == 2;
+                                    highlighted: root.capturing && root.capture-kind == 2 && root.capture-index == k && root.capture-action == 2;
+                                    clicked => { root.select(2, k, 2); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Capture panel
+            if root.capturing: VerticalBox {
+                min-width: 380px;
+                horizontal-stretch: 1;
+                alignment: start;
+                Text { text: "キャプチャ中"; font-size: 18px; font-weight: 700; }
+                Text { text: root.capture-prompt; font-size: 16px; wrap: word-wrap; }
+                Text {
+                    text: "ノブは 1 段だけ回してください。\nマウス操作の割り当てがあるかもしれないので、カーソルは何もない場所に置いてください。\n普段のキーボードの Enter でもスキップ、Esc でも中止できます。";
+                    color: #52525b;
+                    wrap: word-wrap;
+                }
+                HorizontalBox {
+                    alignment: start;
+                    Button { text: "スキップ（未割り当て）"; clicked => { root.capture-skip(); sink.focus(); } }
+                    Button { text: "中止"; clicked => { root.capture-abort(); } }
+                }
+            }
+
+            // Editor
+            if !root.capturing: ScrollView {
+                min-width: 380px;
+                horizontal-stretch: 1;
+                VerticalBox {
+                alignment: start;
+
+                Text {
+                    text: root.selected-kind == 0 ? "左のボタン・ノブをクリックして選択" : "割り当て: " + root.selected-label;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    LineEdit {
+                        text <=> root.editor-text;
+                        placeholder-text: "例: ctrl-c / volumeup / click(left)";
+                        enabled: root.selected-kind != 0 && !root.busy;
+                        edited(text) => { root.editor-edited(text); }
+                    }
+                    Button {
+                        text: "クリア";
+                        enabled: root.selected-kind != 0 && !root.busy;
+                        clicked => { root.clear-slot(); }
+                    }
+                }
+                Text {
+                    text: root.editor-error;
+                    color: #dc2626;
+                    wrap: word-wrap;
+                }
+
+                GroupBox {
+                    title: "キー（PC のキーボードで入力）";
+                    enabled: root.selected-kind != 0;
+                    VerticalLayout {
+                        spacing: 6px;
+                        if !root.recording: HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "押して入力";
+                                enabled: !root.busy;
+                                clicked => { root.record-key(false); sink.focus(); }
+                            }
+                            Button {
+                                text: "末尾に追加";
+                                enabled: !root.busy;
+                                clicked => { root.record-key(true); sink.focus(); }
+                            }
+                        }
+                        if root.recording: HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "PC のキーボードで組み合わせを押してください…";
+                                color: #b45309;
+                                vertical-alignment: center;
+                            }
+                            Button { text: "キャンセル"; clicked => { root.cancel-record(); } }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "メディアキー";
+                    enabled: root.selected-kind != 0 && !root.busy;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        media := ComboBox { model: root.media-names; }
+                        Button {
+                            text: "設定";
+                            clicked => { root.set-media(media.current-index); }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "マウス";
+                    enabled: root.selected-kind != 0 && !root.busy;
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            mouse-action := ComboBox { model: ["クリック", "ホイール", "移動", "ドラッグ"]; }
+                            mouse-modifier := ComboBox { model: ["修飾なし", "ctrl", "shift", "alt"]; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            left := CheckBox { text: "左"; checked: true; }
+                            right := CheckBox { text: "右"; }
+                            middle := CheckBox { text: "中"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: mouse-action.current-index == 1 ? "量" : "X"; vertical-alignment: center; }
+                            dx := SpinBox { minimum: -128; maximum: 127; value: 1; }
+                            Text { text: "Y"; vertical-alignment: center; }
+                            dy := SpinBox { minimum: -128; maximum: 127; value: 0; }
+                        }
+                        Button {
+                            text: "設定";
+                            clicked => {
+                                root.set-mouse(mouse-action.current-index, left.checked, right.checked, middle.checked,
+                                               dx.value, dy.value, mouse-modifier.current-index);
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+
+        // Status
+        VerticalBox {
+            vertical-stretch: 0;
+            Text { text: root.status; wrap: word-wrap; }
+            TextEdit {
+                text: root.log;
+                read-only: true;
+                min-height: 90px;
+                font-size: 11px;
+            }
+        }
+    }
+}
