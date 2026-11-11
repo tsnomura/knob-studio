@@ -1,4 +1,4 @@
-//! Remembers files between runs (%APPDATA%\ch57x-gui\settings.txt).
+//! Remembers files between runs (%APPDATA%\knob-studio\settings.txt).
 
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ pub struct Settings {
 }
 
 fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("ch57x-gui").join("settings.txt"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("knob-studio").join("settings.txt"))
 }
 
 impl Settings {

@@ -179,7 +179,7 @@ impl AhkRules {
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("; ResolveKnob.ahk の設定。ch57x-gui からも編集できる。\n");
+        out.push_str("; ResolveKnob.ahk の設定。knob-studio からも編集できる。\n");
         out.push_str("[Settings]\n");
         out.push_str(&format!(
             "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nDebug={}\n\n",
@@ -309,7 +309,7 @@ Debug=1
 
     #[test]
     fn utf16_file_round_trip() {
-        let dir = std::env::temp_dir().join(format!("ch57x-gui-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("knob-studio-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("knob_rules.ini");
         let mut rules = AhkRules::parse(SAMPLE);

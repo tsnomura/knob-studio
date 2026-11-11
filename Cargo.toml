@@ -1,13 +1,13 @@
 [package]
-name = "ch57x-gui"
+name = "knob-studio"
 version = "0.1.0"
 edition = "2024"
-description = "GUI for programming ch57x keyboard"
+description = "Key mapping and AutoHotkey knob rules editor for ch57x mini keyboards"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-ch57x-keyboard-tool = { path = ".." }
+ch57x-keyboard-tool = { path = "../ch57x-keyboard-tool" }
 anyhow = "1.0"
 env_logger = "0.10"
 rfd = "0.15"

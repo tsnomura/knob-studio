@@ -301,7 +301,7 @@ fn load_mapping(path: &Path) -> Result<Config> {
 
 fn save_mapping(app: &mut App, path: PathBuf) -> Result<(), String> {
     let config = app.keymap.to_config()?;
-    std::fs::write(&path, config.to_yaml("Saved with ch57x-gui."))
+    std::fs::write(&path, config.to_yaml("Saved with knob-studio."))
         .map_err(|e| format!("保存できません: {e}"))?;
     app.keymap.path = Some(path.clone());
     app.keymap.dirty = false;
