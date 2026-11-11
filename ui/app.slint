@@ -1055,13 +1055,13 @@ export component AppWindow inherits Window {
                                 }
                                 LineEdit {
                                     text <=> root.rule-arg;
-                                    placeholder-text: root.rule-kind == 0 ? "5（1 段あたりの px）" : root.rule-kind == 1 ? "{Down}" : "Ctrl / LButton";
+                                    placeholder-text: root.rule-kind == 0 ? "5 / 5 x4（最大 4 倍に加速）" : root.rule-kind == 1 ? "{Down}" : "Ctrl / LButton";
                                     edited(t) => { root.rule-edited(); }
                                 }
                             }
                             Text {
                                 text: root.rule-kind == 0
-                                    ? "左ボタンを押したまま、1 段ごとに指定した px だけ横に動かします。止まって「離す ms」たつとボタンを離します（ダブルクリックと誤認されないよう、Windows のダブルクリック時間 + 50 ms より短くはなりません）。マウスを動かすとすぐ離します。"
+                                    ? "左ボタンを押したまま、1 段ごとに指定した px だけ横に動かします。「5 x4」のように書くと、回し続けるほど最大 4 倍まで大きく動かします（最初の 1 段は 1 倍、AccelRampSteps 回目の入力で最大。AccelGapMs 止まるか向きを変えると 1 倍に戻る）。止まって「離す ms」たつとボタンを離します（ダブルクリックと誤認されないよう、Windows のダブルクリック時間 + 50 ms より短くはなりません）。マウスを動かすとすぐ離します。"
                                     : root.rule-kind == 1
                                     ? "AHK の Send 書式で送ります。押されている Ctrl / Alt / Shift は自動で付きます。"
                                     : "トリガーを押している間だけ、指定したキー（Ctrl, Shift, Alt, LWin, LButton など AHK のキー名）を押した状態にします。";

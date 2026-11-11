@@ -72,7 +72,7 @@ impl Rule {
         }
         match self.parsed_action() {
             None => Some("動作は scrub / send / hold のどれかです".into()),
-            Some((ActionKind::Scrub, arg)) if arg.parse::<i32>().is_err() => Some("scrub には移動量（整数）を指定します".into()),
+            Some((ActionKind::Scrub, arg)) if !is_scrub_arg(arg) => Some("scrub には移動量（整数）を指定します。速度で加速するなら 5 x4 のように最大倍率を付けます".into()),
             Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
             Some((ActionKind::Hold, "")) => Some("hold には押すキー（Ctrl, LButton など）を指定します".into()),
             Some((ActionKind::Hold, arg)) if arg.contains(['{', '}', ' ']) => Some("hold にはキー名を 1 つだけ指定します（例: Ctrl）".into()),
@@ -81,10 +81,25 @@ impl Rule {
     }
 }
 
+/// `<px>` or `<px> x<max factor>`, e.g. `5` or `-5 x4`.
+fn is_scrub_arg(arg: &str) -> bool {
+    let mut parts = arg.split_whitespace();
+    let px_ok = parts.next().is_some_and(|px| px.parse::<i32>().is_ok());
+    let factor_ok = match parts.next() {
+        None => true,
+        Some(f) => f.strip_prefix(['x', 'X']).is_some_and(|n| n.parse::<f64>().is_ok_and(|n| n >= 1.0)),
+    };
+    px_ok && factor_ok && parts.next().is_none()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AhkRules {
     pub hold_ms: u32,
     pub release_ms: u32,
+    /// Scrub accelerates while steps continue: pause longer than gap resets,
+    /// factor reaches max at ramp steps.
+    pub accel_gap_ms: u32,
+    pub accel_ramp_steps: u32,
     /// AHK writes knob_debug.log.
     pub debug: bool,
     /// Cursor signature and context name.
@@ -97,6 +112,8 @@ impl Default for AhkRules {
         Self {
             hold_ms: 500,
             release_ms: 80,
+            accel_gap_ms: 800,
+            accel_ramp_steps: 12,
             debug: false,
             cursors: vec![],
             rules: vec![],
@@ -133,6 +150,8 @@ impl AhkRules {
                 "settings" => match key.to_ascii_lowercase().as_str() {
                     "holdms" => rules.hold_ms = value.parse().unwrap_or(rules.hold_ms),
                     "releasems" => rules.release_ms = value.parse().unwrap_or(rules.release_ms),
+                    "accelgapms" => rules.accel_gap_ms = value.parse().unwrap_or(rules.accel_gap_ms),
+                    "accelrampsteps" => rules.accel_ramp_steps = value.parse().unwrap_or(rules.accel_ramp_steps),
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
@@ -162,7 +181,10 @@ impl AhkRules {
         let mut out = String::new();
         out.push_str("; ResolveKnob.ahk の設定。ch57x-gui からも編集できる。\n");
         out.push_str("[Settings]\n");
-        out.push_str(&format!("HoldMs={}\nReleaseMs={}\nDebug={}\n\n", self.hold_ms, self.release_ms, self.debug as u8));
+        out.push_str(&format!(
+            "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nDebug={}\n\n",
+            self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.debug as u8,
+        ));
         out.push_str("[Cursors]\n");
         for (signature, context) in &self.cursors {
             out.push_str(&format!("{signature}={context}\n"));
@@ -262,6 +284,7 @@ mod tests {
 [Settings]
 HoldMs=400
 ReleaseMs=90
+AccelRampSteps=20
 Debug=1
 
 [Cursors]
@@ -278,6 +301,7 @@ Debug=1
         assert_eq!(rules.hold_ms, 400);
         assert_eq!(rules.release_ms, 90);
         assert!(rules.debug);
+        assert_eq!((rules.accel_gap_ms, rules.accel_ramp_steps), (800, 20));
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);
@@ -301,6 +325,11 @@ Debug=1
     fn rule_errors() {
         let rule = |action: &str| Rule { trigger: "F13".into(), context: "*".into(), action: action.into() };
         assert_eq!(rule("scrub -5").error(), None);
+        assert_eq!(rule("scrub 5 x4").error(), None);
+        assert_eq!(rule("scrub -5 x1.5").error(), None);
+        assert!(rule("scrub 5 4").error().is_some());
+        assert!(rule("scrub 5 x0.5").error().is_some());
+        assert!(rule("scrub 5 x4 y").error().is_some());
         assert_eq!(rule("send ^{Down}").error(), None);
         assert_eq!(rule("hold Ctrl").error(), None);
         assert!(rule("hold").error().is_some());
