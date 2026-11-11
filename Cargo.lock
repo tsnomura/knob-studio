@@ -735,6 +735,7 @@ dependencies = [
 [[package]]
 name = "ch57x-keyboard-tool"
 version = "1.7.0"
+source = "git+https://github.com/tsnomura/ch57x-keyboard-tool.git?branch=windows-hid-capture#040bee0aad384afcfa03c2e5389d7fe091af83a3"
 dependencies = [
  "anyhow",
  "clap",
