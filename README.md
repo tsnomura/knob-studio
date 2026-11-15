@@ -49,14 +49,52 @@ Authorization: Bearer <token>        (or ?token=<token>)
 204 fired, 401 bad token, 404 no rule for `http:<name>`, 503 AHK not running.
 `GET /` answers without a token, to check the PC is reachable.
 
-- Set port and token in the AHK rules page (Generate makes a random token;
-  empty token disables HTTP). The rule inspector shows the URL of a `http:` rule.
-- `cargo install` also installs `ahk-http.exe`. `extras/ahk/HttpBridge.ahk`,
-  included after `ResolveKnob.ahk`, starts it with the rules file and runs the
-  rule it is asked for (see the comment there for the one-line change
-  `ResolveKnob.ahk` needs).
-- On first start Windows asks whether to allow `ahk-http.exe` through the
-  firewall: allow it on private networks only.
+```
+phone ──HTTP──▶ ahk-http.exe ──WM_COPYDATA──▶ HttpBridge.ahk ──▶ rule http:<name>
+                (port and token from knob_rules.ini)
+```
+
+Context works as for other rules (current cursor). `hold` cannot be used with
+`http:` triggers, since HTTP has no release.
+
+Setup:
+
+1. `cargo install --locked --path .` installs `ahk-http.exe` too (it must be
+   on `PATH`; `~/.cargo/bin` is).
+2. Copy `extras/ahk/HttpBridge.ahk` next to `ResolveKnob.ahk` and include it
+   after it in `main.ahk`:
+
+   ```ahk
+   #Include Modules\ResolveKnob.ahk
+   #Include Modules\HttpBridge.ahk
+   ```
+
+   It starts `ahk-http.exe` hidden with the rules file, restarts it when AHK
+   reloads (rules file saved) and stops it on exit. It uses `RULES_FILE`,
+   `RULES` and `HandleTrigger` of `ResolveKnob.ahk`.
+3. In `LoadRules` of `ResolveKnob.ahk`, do not register `http:` triggers as
+   hotkeys:
+
+   ```ahk
+   if InStr(key, "http:") != 1
+       triggers[key] := true
+   ```
+
+4. In the AHK rules page, set the port, press Generate for a token (empty
+   token disables HTTP), add a rule such as `http:mute | * | send {Volume_Mute}`
+   and save. The rule inspector shows its URL.
+5. On first start Windows asks whether to allow `ahk-http.exe` through the
+   firewall: allow it on private networks only.
+
+From a phone: Android "HTTP Shortcuts", or iOS Shortcuts "Get Contents of URL"
+with method POST and the `Authorization` header (or `?token=` in the URL).
+
+```bash
+curl -X POST -H "Authorization: Bearer <token>" http://<PC>:8765/action/mute
+```
+
+If AutoHotkey runs as administrator, `ahk-http.exe` started by it is elevated
+too, so messages are not blocked by UIPI.
 
 ## License
 
