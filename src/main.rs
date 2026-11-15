@@ -265,7 +265,8 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     ui.set_rule_error(rule.and_then(Rule::error).unwrap_or_default().into());
     let http_url = match (rule.and_then(Rule::http_name), doc) {
         (Some(name), Some(doc)) => {
-            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "<PC>".into());
+            // mDNS name, which phones resolve even when the IP address changes
+            let host = std::env::var("COMPUTERNAME").map_or_else(|_| "<pc>.local".into(), |n| format!("{}.local", n.to_lowercase()));
             format!("POST http://{host}:{}/action/{name}", doc.rules.http_port)
         }
         _ => String::new(),
