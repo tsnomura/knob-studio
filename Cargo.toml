@@ -5,14 +5,22 @@ edition = "2024"
 description = "Key mapping and AutoHotkey knob rules editor for ch57x mini keyboards"
 license = "MIT"
 publish = false
+default-run = "knob-studio"
 
 [dependencies]
 ch57x-keyboard-tool = { git = "https://github.com/tsnomura/ch57x-keyboard-tool.git", branch = "windows-hid-capture" }
 anyhow = "1.0"
 env_logger = "0.10"
+getrandom = "0.3"
 rfd = "0.15"
 slint = "1.15"
 strum = "0.24"
+tiny_http = "0.12"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 slint-build = "1.15"

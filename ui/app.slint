@@ -475,6 +475,8 @@ export component AppWindow inherits Window {
     in-out property <int> hold-ms;
     in-out property <int> release-ms;
     in-out property <bool> ahk-debug;
+    in-out property <int> http-port;
+    in-out property <string> http-token;
     in property <[RuleRow]> rules;
     in property <int> selected-rule: -1;
     in-out property <string> rule-trigger;
@@ -482,6 +484,8 @@ export component AppWindow inherits Window {
     in-out property <int> rule-kind;
     in-out property <string> rule-arg;
     in property <string> rule-error;
+    // Request which fires selected rule, if its trigger is http:<name>
+    in property <string> rule-http-url;
     in property <[string]> trigger-options;
     in property <[string]> context-options;
     in property <[CursorRow]> cursors;
@@ -511,6 +515,7 @@ export component AppWindow inherits Window {
     callback ahk-save();
     callback ahk-reload();
     callback ahk-settings-edited();
+    callback http-new-token();
     callback rule-select(int);
     callback rule-add();
     callback rule-add-for-selected();
@@ -926,6 +931,28 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "HTTP ポート"; vertical-alignment: center; }
+                        SpinBox {
+                            width: 110px;
+                            minimum: 1;
+                            maximum: 65535;
+                            value <=> root.http-port;
+                            enabled: root.ahk-path != "";
+                            edited(v) => { root.ahk-settings-edited(); }
+                        }
+                        Text { text: "トークン"; vertical-alignment: center; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.http-token;
+                            placeholder-text: "空なら HTTP は無効";
+                            enabled: root.ahk-path != "";
+                            edited(t) => { root.ahk-settings-edited(); }
+                        }
+                        FlatButton { glyph: Icons.add; text: "生成"; enabled: root.ahk-path != ""; clicked => { root.http-new-token(); } }
+                    }
+
+                    HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
                         SectionHeader { text: "ルール（上から順に評価）"; vertical-alignment: center; }
@@ -1007,12 +1034,12 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             Text { text: "ルール " + (root.selected-rule + 1); font-size: 14px; font-weight: 700; }
 
-                            SectionHeader { text: "トリガー（AHK のキー名）"; }
+                            SectionHeader { text: "トリガー（AHK のキー名、または http:名前）"; }
                             HorizontalLayout {
                                 spacing: 4px;
                                 LineEdit {
                                     text <=> root.rule-trigger;
-                                    placeholder-text: "F18 / F15+F18（F15 を押しながら F18）";
+                                    placeholder-text: "F18 / F15+F18（F15 を押しながら F18）/ http:mute";
                                     edited(t) => { root.rule-edited(); }
                                 }
                                 ComboBox {
@@ -1023,6 +1050,11 @@ export component AppWindow inherits Window {
                                         root.rule-edited();
                                     }
                                 }
+                            }
+                            if root.rule-http-url != "": Text {
+                                text: "LAN から次のリクエストで実行します（トークンは Authorization: Bearer か ?token=）:\n" + root.rule-http-url;
+                                color: Colors.muted;
+                                wrap: word-wrap;
                             }
 
                             SectionHeader { text: "コンテキスト"; }

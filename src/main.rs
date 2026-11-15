@@ -130,6 +130,9 @@ impl App {
 
     /// Like `key_sources`, for each key of combination: "ボタン 3 + ノブ1 右回し".
     fn rule_sources(&self, rule: &Rule) -> String {
+        if rule.http_name().is_some() {
+            return "HTTP".into();
+        }
         let sources: Vec<String> = rule.trigger_keys().into_iter().map(|key| self.key_sources(key)).collect();
         if sources.iter().any(String::is_empty) {
             return String::new();
@@ -235,6 +238,8 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_hold_ms(doc.rules.hold_ms as i32);
         ui.set_release_ms(doc.rules.release_ms as i32);
         ui.set_ahk_debug(doc.rules.debug);
+        ui.set_http_port(doc.rules.http_port as i32);
+        ui.set_http_token(doc.rules.http_token.clone().into());
     }
     let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
         trigger: rule.trigger.clone().into(),
@@ -258,6 +263,14 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_rule_arg(arg.into());
     }
     ui.set_rule_error(rule.and_then(Rule::error).unwrap_or_default().into());
+    let http_url = match (rule.and_then(Rule::http_name), doc) {
+        (Some(name), Some(doc)) => {
+            let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "<PC>".into());
+            format!("POST http://{host}:{}/action/{name}", doc.rules.http_port)
+        }
+        _ => String::new(),
+    };
+    ui.set_rule_http_url(http_url.into());
 
     let mut triggers: Vec<String> = app.keymap.layers.iter()
         .flat_map(|layer| layer.slots().filter_map(|(_, text)| slot_trigger(text)).collect::<Vec<_>>())
@@ -777,8 +790,23 @@ fn main() -> Result<()> {
         doc.rules.hold_ms = ui.get_hold_ms().max(0) as u32;
         doc.rules.release_ms = ui.get_release_ms().max(0) as u32;
         doc.rules.debug = ui.get_ahk_debug();
+        doc.rules.http_port = ui.get_http_port().clamp(1, 65535) as u16;
+        doc.rules.http_token = ui.get_http_token().trim().to_string();
         doc.dirty = true;
         refresh(&ui, app, false);
+    }));
+
+    ui.on_http_new_token(with_app!(|ui, app| {
+        let Some(doc) = &mut app.ahk else { return };
+        match AhkRules::new_http_token() {
+            Ok(token) => {
+                doc.rules.http_token = token;
+                doc.dirty = true;
+                ui.set_status("HTTP トークンを作りました。保存すると ahk-http が新しいトークンで起動し直します。".into());
+            }
+            Err(e) => ui.set_status(format!("{e:#}").into()),
+        }
+        refresh(&ui, app, true);
     }));
 
     ui.on_rule_select(with_app!(|ui, app, index| {

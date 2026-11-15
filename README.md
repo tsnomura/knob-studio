@@ -37,6 +37,27 @@ cargo install --locked --path .
 
 Settings (last opened files): `%APPDATA%\knob-studio\settings.txt`.
 
+## HTTP actions (ahk-http)
+
+Rules with trigger `http:<name>` can be fired from the LAN (phone, other PC):
+
+```
+POST http://<PC>:8765/action/mute
+Authorization: Bearer <token>        (or ?token=<token>)
+```
+
+204 fired, 401 bad token, 404 no rule for `http:<name>`, 503 AHK not running.
+`GET /` answers without a token, to check the PC is reachable.
+
+- Set port and token in the AHK rules page (Generate makes a random token;
+  empty token disables HTTP). The rule inspector shows the URL of a `http:` rule.
+- `cargo install` also installs `ahk-http.exe`. `extras/ahk/HttpBridge.ahk`,
+  included after `ResolveKnob.ahk`, starts it with the rules file and runs the
+  rule it is asked for (see the comment there for the one-line change
+  `ResolveKnob.ahk` needs).
+- On first start Windows asks whether to allow `ahk-http.exe` through the
+  firewall: allow it on private networks only.
+
 ## License
 
 MIT. The `ch57x-keyboard-tool` library is MIT as well (© Mikhail Trishchenkov).

@@ -50,6 +50,11 @@ impl Rule {
         self.trigger_keys().last().copied().unwrap_or("")
     }
 
+    /// Action name if rule is fired by HTTP (`http:<name>`, see `ahk-http`).
+    pub fn http_name(&self) -> Option<&str> {
+        self.trigger.trim().strip_prefix(HTTP_PREFIX)
+    }
+
     /// Splits action into kind and argument.
     pub fn parsed_action(&self) -> Option<(ActionKind, &str)> {
         let (kind, arg) = self.action.trim().split_once(' ').unwrap_or((self.action.trim(), ""));
@@ -61,7 +66,14 @@ impl Rule {
         if self.trigger.trim().is_empty() {
             return Some("トリガーが空です".into());
         }
-        if self.trigger_keys().iter().any(|k| k.is_empty()) {
+        if let Some(name) = self.http_name() {
+            if !is_http_name(name) {
+                return Some("http: の後には英数字・-・_ で名前を書きます（例: http:mute）".into());
+            }
+            if matches!(self.parsed_action(), Some((ActionKind::Hold, _))) {
+                return Some("HTTP には離す合図がないので hold は使えません".into());
+            }
+        } else if self.trigger_keys().iter().any(|k| k.is_empty()) {
             return Some("組み合わせは F15+F18 のように書きます".into());
         }
         if self.context.trim().is_empty() {
@@ -79,6 +91,14 @@ impl Rule {
             _ => None,
         }
     }
+}
+
+pub const HTTP_PREFIX: &str = "http:";
+
+/// Name usable in `/action/<name>` URL.
+pub fn is_http_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// `<px>` or `<px> x<max factor>`, e.g. `5` or `-5 x4`.
@@ -102,6 +122,10 @@ pub struct AhkRules {
     pub accel_ramp_steps: u32,
     /// AHK writes knob_debug.log.
     pub debug: bool,
+    /// `ahk-http` listens on this port of all interfaces.
+    pub http_port: u16,
+    /// Bearer token for `ahk-http`. Empty disables it.
+    pub http_token: String,
     /// Cursor signature and context name.
     pub cursors: Vec<(String, String)>,
     pub rules: Vec<Rule>,
@@ -115,6 +139,8 @@ impl Default for AhkRules {
             accel_gap_ms: 800,
             accel_ramp_steps: 12,
             debug: false,
+            http_port: 8765,
+            http_token: String::new(),
             cursors: vec![],
             rules: vec![],
         }
@@ -155,6 +181,11 @@ impl AhkRules {
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
+                "http" => match key.to_ascii_lowercase().as_str() {
+                    "port" => rules.http_port = value.parse().unwrap_or(rules.http_port),
+                    "token" => rules.http_token = value.to_string(),
+                    _ => {}
+                },
                 "cursors" => rules.cursors.push((key.to_string(), value.to_string())),
                 "rules" => {
                     let mut parts = value.splitn(3, '|').map(str::trim);
@@ -172,6 +203,13 @@ impl AhkRules {
         rules
     }
 
+    /// Random token for `[Http]`.
+    pub fn new_http_token() -> Result<String> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("乱数を作れません: {e}"))?;
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("{} を読めません", path.display()))?;
         Ok(Self::parse(&decode(&bytes)))
@@ -185,6 +223,8 @@ impl AhkRules {
             "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nDebug={}\n\n",
             self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.debug as u8,
         ));
+        out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
+        out.push_str(&format!("[Http]\nPort={}\nToken={}\n\n", self.http_port, self.http_token.trim()));
         out.push_str("[Cursors]\n");
         for (signature, context) in &self.cursors {
             out.push_str(&format!("{signature}={context}\n"));
@@ -287,12 +327,17 @@ ReleaseMs=90
 AccelRampSteps=20
 Debug=1
 
+[Http]
+Port=9000
+Token=abc123
+
 [Cursors]
 14,8_28x15-E5642BBB_28x15-394E865A=scrub
 
 [Rules]
 1=Media_Next|scrub|scrub 5
 2=Media_Prev | * | send {Up}
+3=http:mute|*|send {Volume_Mute}
 ";
 
     #[test]
@@ -304,6 +349,9 @@ Debug=1
         assert_eq!((rules.accel_gap_ms, rules.accel_ramp_steps), (800, 20));
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
+        assert_eq!((rules.http_port, rules.http_token.as_str()), (9000, "abc123"));
+        assert_eq!(rules.rules[2].http_name(), Some("mute"));
+        assert_eq!(rules.rules[0].http_name(), None);
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);
     }
 
@@ -343,6 +391,14 @@ Debug=1
         assert_eq!(combo("F15 + F18").key(), "F18");
         assert!(combo("F15+").error().is_some());
         assert!(combo("+F18").error().is_some());
+
+        let http = |trigger: &str, action: &str| Rule { trigger: trigger.into(), context: "*".into(), action: action.into() };
+        assert_eq!(http("http:mute", "send {Volume_Mute}").error(), None);
+        assert_eq!(http("http:next-tab_2", "scrub 5").error(), None);
+        assert!(http("http:", "send a").error().is_some());
+        assert!(http("http:a.b", "send a").error().is_some());
+        assert!(http("http:a+b", "send a").error().is_some());
+        assert!(http("http:grab", "hold LButton").error().is_some());
     }
 
     #[test]
