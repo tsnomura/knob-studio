@@ -33,7 +33,10 @@ export global Hint {
 }
 
 // Segoe Fluent Icons code points
-global Icons {
+export global Icons {
+    // Windows 10 has no Segoe Fluent Icons: main.rs switches to Segoe MDL2 Assets
+    // (same code points), else Slint falls back to a font missing some glyphs.
+    in-out property <string> font: "Segoe Fluent Icons";
     out property <string> new: "\u{E8A5}";
     out property <string> open: "\u{E8E5}";
     out property <string> save: "\u{E74E}";
@@ -91,7 +94,7 @@ component ToolBtn inherits Rectangle {
 
     Text {
         text: root.glyph;
-        font-family: "Segoe Fluent Icons";
+        font-family: Icons.font;
         font-size: 16px;
         color: Palette.foreground;
         horizontal-alignment: center;
@@ -142,7 +145,7 @@ component FlatButton inherits Rectangle {
         alignment: center;
         if root.glyph != "": Text {
             text: root.glyph;
-            font-family: "Segoe Fluent Icons";
+            font-family: Icons.font;
             font-size: 12px;
             vertical-alignment: center;
             color: root.primary ? Palette.accent-foreground : Palette.foreground;
