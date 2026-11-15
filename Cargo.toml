@@ -3,7 +3,7 @@ name = "knob-studio"
 version = "0.1.0"
 edition = "2024"
 description = "Key mapping and AutoHotkey knob rules editor for ch57x mini keyboards"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 publish = false
 
 [dependencies]
