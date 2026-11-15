@@ -44,6 +44,7 @@ global Icons {
     out property <string> refresh: "\u{E72C}";
     out property <string> add: "\u{E710}";
     out property <string> delete: "\u{E74D}";
+    out property <string> copy: "\u{E8C8}";
     out property <string> up: "\u{E74A}";
     out property <string> down: "\u{E74B}";
     out property <string> clear: "\u{E894}";
@@ -520,6 +521,7 @@ export component AppWindow inherits Window {
     callback rule-add();
     callback rule-add-for-selected();
     callback rule-delete();
+    callback rule-duplicate();
     callback rule-move(int);
     callback rule-edited();
     callback cursor-select(int);
@@ -609,6 +611,7 @@ export component AppWindow inherits Window {
                     ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
                     ToolSep {}
                     ToolBtn { glyph: Icons.add; hint: "ルールを追加"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.rule-add(); } }
+                    ToolBtn { glyph: Icons.copy; hint: "選択したルールを複製"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
                     ToolBtn { glyph: Icons.delete; hint: "選択したルールを削除"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-delete(); } }
                 }
             }
@@ -958,6 +961,7 @@ export component AppWindow inherits Window {
                         SectionHeader { text: "ルール（上から順に評価）"; vertical-alignment: center; }
                         Rectangle { width: 8px; }
                         FlatButton { glyph: Icons.add; text: "追加"; enabled: root.ahk-path != ""; clicked => { root.rule-add(); } }
+                        FlatButton { glyph: Icons.copy; text: "複製"; enabled: root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
                         FlatButton { glyph: Icons.delete; text: "削除"; enabled: root.selected-rule >= 0; clicked => { root.rule-delete(); } }
                         FlatButton { glyph: Icons.up; enabled: root.selected-rule > 0; clicked => { root.rule-move(-1); } }
                         FlatButton { glyph: Icons.down; enabled: root.selected-rule >= 0 && root.selected-rule < root.rules.length - 1; clicked => { root.rule-move(1); } }

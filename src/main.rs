@@ -843,6 +843,16 @@ fn main() -> Result<()> {
         refresh(&ui, app, true);
     }));
 
+    // Copy goes right below the original and gets selected, to edit it next.
+    ui.on_rule_duplicate(with_app!(|ui, app| {
+        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
+        let copy = doc.rules.rules[index].clone();
+        doc.rules.rules.insert(index + 1, copy);
+        doc.dirty = true;
+        app.selected_rule = Some(index + 1);
+        refresh(&ui, app, true);
+    }));
+
     ui.on_rule_move(with_app!(|ui, app, delta| {
         let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
         let target = index as i32 + delta;
