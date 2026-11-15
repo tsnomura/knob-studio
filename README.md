@@ -42,9 +42,13 @@ Settings (last opened files): `%APPDATA%\knob-studio\settings.txt`.
 Rules with trigger `http:<name>` can be fired from the LAN (phone, other PC):
 
 ```
-POST http://<PC>:8765/action/mute
+POST http://<pc>.local:8765/action/mute
 Authorization: Bearer <token>        (or ?token=<token>)
 ```
+
+`<pc>.local` is the mDNS name of the PC (Windows answers it), so the URL keeps
+working when its IP address changes. Most recent phones resolve it; otherwise
+use the IP address.
 
 204 fired, 401 bad token, 404 no rule for `http:<name>`, 503 AHK not running.
 `GET /` answers without a token, to check the PC is reachable.
@@ -90,7 +94,7 @@ From a phone: Android "HTTP Shortcuts", or iOS Shortcuts "Get Contents of URL"
 with method POST and the `Authorization` header (or `?token=` in the URL).
 
 ```bash
-curl -X POST -H "Authorization: Bearer <token>" http://<PC>:8765/action/mute
+curl -X POST -H "Authorization: Bearer <token>" http://<pc>.local:8765/action/mute
 ```
 
 If AutoHotkey runs as administrator, `ahk-http.exe` started by it is elevated
