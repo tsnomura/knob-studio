@@ -345,10 +345,21 @@ fn poll_control(control: &AtomicU8) -> Option<Control> {
     }
 }
 
+/// Segoe Fluent Icons ships with Windows 11 only.
+fn fluent_icons_installed() -> bool {
+    let font = "SegoeIcons.ttf";
+    let system = std::env::var_os("WINDIR").map(|d| PathBuf::from(d).join("Fonts").join(font));
+    let user = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Fonts").join(font));
+    [system, user].into_iter().flatten().any(|p| p.exists())
+}
+
 fn main() -> Result<()> {
     env_logger::init();
 
     let ui = AppWindow::new()?;
+    if !fluent_icons_installed() {
+        ui.global::<Icons>().set_font("Segoe MDL2 Assets".into());
+    }
     let settings = Settings::load();
     let state: Shared = Arc::new(Mutex::new(App {
         keymap: Keymap::new(),
