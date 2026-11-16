@@ -479,6 +479,7 @@ export component AppWindow inherits Window {
     in-out property <int> hold-ms;
     in-out property <int> release-ms;
     in-out property <bool> ahk-debug;
+    in-out property <bool> block-mouse;
     in-out property <int> http-port;
     in-out property <string> http-token;
     in property <[RuleRow]> rules;
@@ -927,6 +928,12 @@ export component AppWindow inherits Window {
                             value <=> root.release-ms;
                             enabled: root.ahk-path != "";
                             edited(v) => { root.ahk-settings-edited(); }
+                        }
+                        CheckBox {
+                            text: "スクラブ中はマウスを止める";
+                            checked <=> root.block-mouse;
+                            enabled: root.ahk-path != "";
+                            toggled => { root.ahk-settings-edited(); }
                         }
                         CheckBox {
                             text: "ログ";
