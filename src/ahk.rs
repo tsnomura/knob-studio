@@ -161,6 +161,13 @@ fn send_keys_suggestion(arg: &str) -> Option<String> {
     Some(out)
 }
 
+/// Host name label for `MdnsName`: drops `.local`, keeps letters, digits and `-`.
+pub fn normalize_mdns_name(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    let name = lower.strip_suffix(".local").unwrap_or(&lower);
+    name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(63).collect()
+}
+
 /// `<px>` or `<px> x<max factor>`, e.g. `5` or `-5 x4`.
 fn is_scrub_arg(arg: &str) -> bool {
     let mut parts = arg.split_whitespace();
@@ -188,6 +195,9 @@ pub struct AhkRules {
     pub http_port: u16,
     /// Bearer token for `ahk-http`. Empty disables it.
     pub http_token: String,
+    /// `<name>.local` HttpBridge.ahk registers with Bonjour (dns-sd) for
+    /// Android, which Windows' own mDNS doesn't answer. Empty: none.
+    pub mdns_name: String,
     /// Cursor signature and context name.
     pub cursors: Vec<(String, String)>,
     pub rules: Vec<Rule>,
@@ -205,6 +215,7 @@ impl Default for AhkRules {
             debug: false,
             http_port: 8765,
             http_token: String::new(),
+            mdns_name: String::new(),
             cursors: vec![],
             rules: vec![],
         }
@@ -249,6 +260,7 @@ impl AhkRules {
                 "http" => match key.to_ascii_lowercase().as_str() {
                     "port" => rules.http_port = value.parse().unwrap_or(rules.http_port),
                     "token" => rules.http_token = value.to_string(),
+                    "mdnsname" => rules.mdns_name = value.to_string(),
                     _ => {}
                 },
                 "cursors" => rules.cursors.push((key.to_string(), value.to_string())),
@@ -289,7 +301,11 @@ impl AhkRules {
             self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.block_mouse as u8, self.debug as u8,
         ));
         out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
-        out.push_str(&format!("[Http]\nPort={}\nToken={}\n\n", self.http_port, self.http_token.trim()));
+        out.push_str("; MdnsName: Android 用に <名前>.local を Bonjour（dns-sd）で知らせる。空なら知らせない。\n");
+        out.push_str(&format!(
+            "[Http]\nPort={}\nToken={}\nMdnsName={}\n\n",
+            self.http_port, self.http_token.trim(), self.mdns_name.trim(),
+        ));
         out.push_str("[Cursors]\n");
         for (signature, context) in &self.cursors {
             out.push_str(&format!("{signature}={context}\n"));
@@ -395,6 +411,7 @@ Debug=1
 [Http]
 Port=9000
 Token=abc123
+MdnsName=hoso-ahk
 
 [Cursors]
 14,8_28x15-E5642BBB_28x15-394E865A=scrub
@@ -417,6 +434,9 @@ Token=abc123
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
         assert_eq!((rules.http_port, rules.http_token.as_str()), (9000, "abc123"));
+        assert_eq!(rules.mdns_name, "hoso-ahk");
+        assert_eq!(normalize_mdns_name(" Hoso-AHK.local "), "hoso-ahk");
+        assert_eq!(normalize_mdns_name("my pc_1"), "mypc1");
         assert_eq!(rules.rules[2].http_name(), Some("mute"));
         assert_eq!(rules.rules[0].http_name(), None);
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);

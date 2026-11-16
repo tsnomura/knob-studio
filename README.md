@@ -49,8 +49,13 @@ Authorization: Bearer <token>        (or ?token=<token>)
 ```
 
 `<pc>.local` is the mDNS name of the PC (Windows answers it), so the URL keeps
-working when its IP address changes. Most recent phones resolve it; otherwise
-use the IP address.
+working when its IP address changes. PCs and iOS resolve it, Android doesn't:
+Android asks from a random port and waits for a direct answer, which Windows'
+own mDNS never sends. For Android set an alias in the AHK rules page
+("mDNS 名", `[Http] MdnsName=hoso-ahk`): HttpBridge.ahk then registers
+`hoso-ahk.local` → this PC's IPv4 address with Bonjour (`dns-sd.exe -P`, from
+Apple's Bonjour, which answers Android) while ahk-http runs. The alias must
+differ from the PC name, which Windows already claims.
 
 204 fired, 401 bad token, 404 no rule for `http:<name>`, 503 AHK not running.
 `GET /` answers without a token, to check the PC is reachable.
