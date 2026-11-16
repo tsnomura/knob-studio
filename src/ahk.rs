@@ -86,6 +86,10 @@ impl Rule {
             None => Some("動作は scrub / send / hold のどれかです".into()),
             Some((ActionKind::Scrub, arg)) if !is_scrub_arg(arg) => Some("scrub には移動量（整数）を指定します。速度で加速するなら 5 x4 のように最大倍率を付けます".into()),
             Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
+            Some((ActionKind::Send, arg)) if has_modifier_word(arg) => Some(match send_keys_suggestion(arg) {
+                Some(keys) => format!("{arg} は文字として入力されます。キーを押すなら send {keys}（^ Ctrl, ! Alt, + Shift, # Win）"),
+                None => "Ctrl+ / Alt+ などは文字として入力されます。修飾キーは ^ Ctrl, ! Alt, + Shift, # Win で書きます（例: send !z）".into(),
+            }),
             Some((ActionKind::Hold, "")) => Some("hold には押すキー（Ctrl, LButton など）を指定します".into()),
             Some((ActionKind::Hold, arg)) if arg.contains(['{', '}', ' ']) => Some("hold にはキー名を 1 つだけ指定します（例: Ctrl）".into()),
             _ => None,
@@ -99,6 +103,62 @@ pub const HTTP_PREFIX: &str = "http:";
 pub fn is_http_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// AHK `Send` prefix of modifier written as word (`Ctrl+`, `Alt+`, ...).
+fn modifier_symbol(word: &str) -> Option<char> {
+    match word.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => Some('^'),
+        "alt" => Some('!'),
+        "shift" => Some('+'),
+        "win" => Some('#'),
+        _ => None,
+    }
+}
+
+/// Send argument has `Ctrl+` etc. outside `{...}`, which AHK types as text
+/// although it was most likely meant as key combination.
+fn has_modifier_word(arg: &str) -> bool {
+    let mut depth = 0;
+    // Last word before current position; spaces may stand between it and `+`.
+    let mut word = String::new();
+    let mut after_space = false;
+    for c in arg.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '+' if depth == 0 && modifier_symbol(&word).is_some() => return true,
+            _ => {}
+        }
+        if depth == 0 && c.is_ascii_alphabetic() {
+            if after_space {
+                word.clear();
+                after_space = false;
+            }
+            word.push(c);
+        } else if depth == 0 && c == ' ' {
+            after_space = true;
+        } else {
+            word.clear();
+        }
+    }
+    false
+}
+
+/// `Alt+Z` → `!z`, `Ctrl+Shift+Tab` → `^+{Tab}`, if whole argument is such combination.
+fn send_keys_suggestion(arg: &str) -> Option<String> {
+    let parts: Vec<&str> = arg.split('+').map(str::trim).collect();
+    let (key, modifiers) = parts.split_last()?;
+    let mut out = modifiers.iter().map(|m| modifier_symbol(m)).collect::<Option<String>>()?;
+    if modifiers.is_empty() || key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if key.len() == 1 {
+        out.push_str(&key.to_ascii_lowercase());
+    } else {
+        out.push_str(&format!("{{{key}}}"));
+    }
+    Some(out)
 }
 
 /// `<px>` or `<px> x<max factor>`, e.g. `5` or `-5 x4`.
@@ -385,6 +445,17 @@ Token=abc123
         assert!(rule("scrub x").error().is_some());
         assert!(rule("send").error().is_some());
         assert!(rule("jump 3").error().is_some());
+
+        // Modifier written as word is typed as text by AHK.
+        assert!(rule("send Alt+Z").error().unwrap().contains("send !z"));
+        assert!(rule("send ctrl + shift + tab").error().unwrap().contains("send ^+{tab}"));
+        assert!(rule("send Win+F5").error().unwrap().contains("send #{F5}"));
+        assert!(rule("send abc Ctrl+S").error().is_some());
+        assert_eq!(rule("send !z").error(), None);
+        assert_eq!(rule("send +a").error(), None);
+        assert_eq!(rule("send {Ctrl down}{Alt+}").error(), None);
+        assert_eq!(rule("send 1+2").error(), None);
+        assert_eq!(rule("send Salt+pepper").error(), None);
 
         let combo = |trigger: &str| Rule { trigger: trigger.into(), context: "*".into(), action: "send {Right}".into() };
         assert_eq!(combo("F15+F18").error(), None);
