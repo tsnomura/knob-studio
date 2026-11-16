@@ -38,14 +38,32 @@ fn main() -> anyhow::Result<()> {
         bail!("[Http] Token is empty in {}", path.display());
     }
 
-    let bind = format!("0.0.0.0:{}", rules.http_port);
-    let server = Server::http(&bind).map_err(|e| anyhow!("cannot listen on {bind}: {e}"))?;
-    println!("ahk-http listening on http://{bind}");
-
-    for request in server.incoming_requests() {
-        handle(request, &token);
+    // <pc>.local resolves to IPv6 addresses first, and clients that don't fall
+    // back to IPv4 fail unless we listen there too. On Windows `[::]` is
+    // IPv6-only, so IPv4 needs its own socket.
+    let v4 = listen(&format!("0.0.0.0:{}", rules.http_port))?;
+    match listen(&format!("[::]:{}", rules.http_port)) {
+        Ok(v6) => {
+            let token = token.clone();
+            std::thread::spawn(move || serve(&v6, &token));
+        }
+        // IPv4 alone still works when IPv6 is disabled on this PC.
+        Err(e) => eprintln!("{e:#}"),
     }
+    serve(&v4, &token);
     Ok(())
+}
+
+fn listen(bind: &str) -> anyhow::Result<Server> {
+    let server = Server::http(bind).map_err(|e| anyhow!("cannot listen on {bind}: {e}"))?;
+    println!("ahk-http listening on http://{bind}");
+    Ok(server)
+}
+
+fn serve(server: &Server, token: &str) {
+    for request in server.incoming_requests() {
+        handle(request, token);
+    }
 }
 
 fn handle(request: Request, token: &str) {
