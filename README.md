@@ -5,6 +5,8 @@ Slint GUI for a ch57x mini keyboard (3 buttons + 1 knob, VID 1189 / PID 8890):
 - edit the key mapping, open/save YAML, upload it to the keyboard, capture keys
 - edit the AutoHotkey knob rules (`knob_rules.ini`) used by `ResolveKnob.ahk`
   (part of a personal AutoHotkey setup, not included here yet)
+- show whether the AutoHotkey script next to the rules file (`main.ahk`) and
+  its ahk-http are running; start, reload or stop the script
 
 Split out of `ch57x-keyboard-tool`. Its library comes from the private fork
 `tsnomura/ch57x-keyboard-tool` (branch `windows-hid-capture`), fetched with
