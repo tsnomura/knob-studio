@@ -252,6 +252,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_block_mouse(doc.rules.block_mouse);
         ui.set_http_port(doc.rules.http_port as i32);
         ui.set_http_token(doc.rules.http_token.clone().into());
+        ui.set_mdns_name(doc.rules.mdns_name.clone().into());
     }
     let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
         trigger: rule.trigger.clone().into(),
@@ -277,8 +278,12 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     ui.set_rule_error(rule.and_then(Rule::error).unwrap_or_default().into());
     let http_url = match (rule.and_then(Rule::http_name), doc) {
         (Some(name), Some(doc)) => {
-            // mDNS name, which phones resolve even when the IP address changes
-            let host = std::env::var("COMPUTERNAME").map_or_else(|_| "<pc>.local".into(), |n| format!("{}.local", n.to_lowercase()));
+            // mDNS name, which phones resolve even when the IP address changes.
+            // Android needs the Bonjour alias; Windows answers <pc>.local only to PCs and iOS.
+            let host = match doc.rules.mdns_name.trim() {
+                "" => std::env::var("COMPUTERNAME").map_or_else(|_| "<pc>.local".into(), |n| format!("{}.local", n.to_lowercase())),
+                alias => format!("{alias}.local"),
+            };
             format!("POST http://{host}:{}/action/{name}", doc.rules.http_port)
         }
         _ => String::new(),
@@ -818,6 +823,7 @@ fn main() -> Result<()> {
         doc.rules.block_mouse = ui.get_block_mouse();
         doc.rules.http_port = ui.get_http_port().clamp(1, 65535) as u16;
         doc.rules.http_token = ui.get_http_token().trim().to_string();
+        doc.rules.mdns_name = ahk::normalize_mdns_name(&ui.get_mdns_name());
         doc.dirty = true;
         refresh(&ui, app, false);
     }));

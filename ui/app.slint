@@ -485,6 +485,7 @@ export component AppWindow inherits Window {
     in-out property <bool> block-mouse;
     in-out property <int> http-port;
     in-out property <string> http-token;
+    in-out property <string> mdns-name;
     // AutoHotkey script next to rules file, and its ahk-http
     in property <bool> script-running;
     in property <string> script-text;
@@ -1006,6 +1007,15 @@ export component AppWindow inherits Window {
                             edited(t) => { root.ahk-settings-edited(); }
                         }
                         FlatButton { glyph: Icons.add; text: "生成"; enabled: root.ahk-path != ""; clicked => { root.http-new-token(); } }
+                        Text { text: "mDNS 名"; vertical-alignment: center; }
+                        LineEdit {
+                            width: 140px;
+                            text <=> root.mdns-name;
+                            placeholder-text: "例: hoso-ahk";
+                            enabled: root.ahk-path != "";
+                            edited(t) => { root.ahk-settings-edited(); }
+                        }
+                        Text { text: ".local"; vertical-alignment: center; color: Colors.muted; }
                     }
 
                     HorizontalLayout {
