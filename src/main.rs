@@ -249,6 +249,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_hold_ms(doc.rules.hold_ms as i32);
         ui.set_release_ms(doc.rules.release_ms as i32);
         ui.set_ahk_debug(doc.rules.debug);
+        ui.set_block_mouse(doc.rules.block_mouse);
         ui.set_http_port(doc.rules.http_port as i32);
         ui.set_http_token(doc.rules.http_token.clone().into());
     }
@@ -814,6 +815,7 @@ fn main() -> Result<()> {
         doc.rules.hold_ms = ui.get_hold_ms().max(0) as u32;
         doc.rules.release_ms = ui.get_release_ms().max(0) as u32;
         doc.rules.debug = ui.get_ahk_debug();
+        doc.rules.block_mouse = ui.get_block_mouse();
         doc.rules.http_port = ui.get_http_port().clamp(1, 65535) as u16;
         doc.rules.http_token = ui.get_http_token().trim().to_string();
         doc.dirty = true;

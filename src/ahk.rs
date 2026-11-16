@@ -180,6 +180,8 @@ pub struct AhkRules {
     /// factor reaches max at ramp steps.
     pub accel_gap_ms: u32,
     pub accel_ramp_steps: u32,
+    /// Physical mouse movement, buttons and wheel are blocked while scrubbing.
+    pub block_mouse: bool,
     /// AHK writes knob_debug.log.
     pub debug: bool,
     /// `ahk-http` listens on this port of all interfaces.
@@ -198,6 +200,8 @@ impl Default for AhkRules {
             release_ms: 80,
             accel_gap_ms: 800,
             accel_ramp_steps: 12,
+            // ResolveKnob.ahk blocks when the setting is missing.
+            block_mouse: true,
             debug: false,
             http_port: 8765,
             http_token: String::new(),
@@ -238,6 +242,7 @@ impl AhkRules {
                     "releasems" => rules.release_ms = value.parse().unwrap_or(rules.release_ms),
                     "accelgapms" => rules.accel_gap_ms = value.parse().unwrap_or(rules.accel_gap_ms),
                     "accelrampsteps" => rules.accel_ramp_steps = value.parse().unwrap_or(rules.accel_ramp_steps),
+                    "blockmouse" => rules.block_mouse = value == "1",
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
@@ -280,8 +285,8 @@ impl AhkRules {
         out.push_str("; ResolveKnob.ahk の設定。knob-studio からも編集できる。\n");
         out.push_str("[Settings]\n");
         out.push_str(&format!(
-            "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nDebug={}\n\n",
-            self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.debug as u8,
+            "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nBlockMouse={}\nDebug={}\n\n",
+            self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.block_mouse as u8, self.debug as u8,
         ));
         out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
         out.push_str(&format!("[Http]\nPort={}\nToken={}\n\n", self.http_port, self.http_token.trim()));
@@ -406,6 +411,8 @@ Token=abc123
         assert_eq!(rules.hold_ms, 400);
         assert_eq!(rules.release_ms, 90);
         assert!(rules.debug);
+        assert!(rules.block_mouse, "missing BlockMouse means on, as in ResolveKnob.ahk");
+        assert!(!AhkRules::parse("[Settings]\nBlockMouse=0\n").block_mouse);
         assert_eq!((rules.accel_gap_ms, rules.accel_ramp_steps), (800, 20));
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
