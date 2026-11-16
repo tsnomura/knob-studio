@@ -2,6 +2,7 @@
 
 mod ahk;
 mod keymap;
+mod runtime;
 mod settings;
 
 use std::collections::HashSet;
@@ -53,12 +54,19 @@ struct AhkDoc {
     /// Cursors deleted here, so they are not merged back from file.
     deleted_cursors: HashSet<String>,
     warned_external_change: bool,
+    /// HTTP port in file (what ahk-http uses), `None` if HTTP is off there.
+    saved_http_port: Option<u16>,
+}
+
+fn http_port_of(rules: &AhkRules) -> Option<u16> {
+    (!rules.http_token.trim().is_empty()).then_some(rules.http_port)
 }
 
 impl AhkDoc {
     fn load(path: PathBuf) -> Result<Self> {
         let rules = AhkRules::load(&path)?;
         Ok(Self {
+            saved_http_port: http_port_of(&rules),
             mtime: ahk::modified_time(&path),
             path,
             rules,
@@ -85,6 +93,7 @@ impl AhkDoc {
             }
         }
         self.rules.save(&self.path)?;
+        self.saved_http_port = http_port_of(&self.rules);
         self.mtime = ahk::modified_time(&self.path);
         self.dirty = false;
         self.deleted_cursors.clear();
@@ -102,6 +111,8 @@ struct App {
     selected_rule: Option<usize>,
     selected_cursor: Option<usize>,
     settings: Settings,
+    /// AutoHotkey script and ahk-http, updated by background thread.
+    runtime: runtime::Status,
 }
 
 impl App {
@@ -370,6 +381,7 @@ fn main() -> Result<()> {
         selected_rule: None,
         selected_cursor: None,
         settings: settings.clone(),
+        runtime: runtime::Status::default(),
     }));
     let control = Arc::new(AtomicU8::new(0));
     let target = device::target_vid_pid(&DevelOptions::default());
@@ -933,5 +945,81 @@ fn main() -> Result<()> {
         }
     }));
 
+    // Status of AutoHotkey script and ahk-http. Checked off UI thread, since
+    // asking ahk-http may wait for timeout.
+    {
+        let (weak, state) = (weak.clone(), state.clone());
+        std::thread::spawn(move || loop {
+            let target = {
+                let app = state.lock().unwrap();
+                app.ahk.as_ref().map(|doc| (doc.path.clone(), doc.saved_http_port))
+            };
+            let status = target.map(|(path, port)| (runtime::status(&path, port), port));
+            let state = state.clone();
+            let alive = weak.upgrade_in_event_loop(move |ui| {
+                let mut app = state.lock().unwrap();
+                let (status, port) = status.unwrap_or_default();
+                show_runtime(&ui, &status, port, app.ahk.is_some());
+                app.runtime = status;
+            });
+            if alive.is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        });
+    }
+
+    ui.on_script_start(with_app!(|ui, app| {
+        let Some(doc) = &app.ahk else { return };
+        let script = doc.path.with_file_name(runtime::DEFAULT_SCRIPT);
+        let message = match runtime::start(&script) {
+            Ok(()) => format!("{} を起動しました。", script.display()),
+            Err(e) => format!("{e:#}"),
+        };
+        ui.set_status(message.into());
+    }));
+
+    ui.on_script_reload(with_app!(|ui, app| {
+        let Some(script) = &app.runtime.script else { return };
+        let message = match script.reload() {
+            Ok(()) => format!("{} を再読み込みしました（ahk-http も起動し直します）。", script.path.display()),
+            Err(e) => format!("{e:#}"),
+        };
+        ui.set_status(message.into());
+    }));
+
+    ui.on_script_stop(with_app!(|ui, app| {
+        let Some(script) = &app.runtime.script else { return };
+        let message = match script.stop() {
+            Ok(()) => format!("{} を終了しました。", script.path.display()),
+            Err(e) => format!("{e:#}"),
+        };
+        ui.set_status(message.into());
+    }));
+
     ui.run().map_err(|e| anyhow!(e))
+}
+
+/// Status line of AHK rules page.
+fn show_runtime(ui: &AppWindow, status: &runtime::Status, http_port: Option<u16>, has_rules: bool) {
+    ui.set_script_running(status.script.is_some());
+    ui.set_script_text(match (&status.script, has_rules) {
+        (_, false) => String::new(),
+        (Some(script), _) => format!("実行中 {}", script.path.display()),
+        (None, _) => format!("停止（起動すると {} を実行）", runtime::DEFAULT_SCRIPT),
+    }.into());
+
+    let (state, text) = match (http_port, &status.script) {
+        _ if !has_rules => (0, String::new()),
+        (None, _) => (0, "無効（トークン未設定）".into()),
+        (Some(_), None) => (0, "停止（AHK が起動する）".into()),
+        (Some(port), Some(_)) => match (status.http_v4, status.http_v6) {
+            (false, false) => (2, format!(":{port} 応答なし")),
+            (v4, v6) => (1, format!(":{port} 待ち受け中（{}）",
+                [(v4, "IPv4"), (v6, "IPv6")].iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect::<Vec<_>>().join(" / "))),
+        },
+    };
+    // 0 = off, 1 = listening, 2 = expected but not answering
+    ui.set_http_state(state);
+    ui.set_http_text(text.into());
 }

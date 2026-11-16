@@ -52,6 +52,8 @@ export global Icons {
     out property <string> down: "\u{E74B}";
     out property <string> clear: "\u{E894}";
     out property <string> keyboard: "\u{E765}";
+    out property <string> play: "\u{E768}";
+    out property <string> stop: "\u{E71A}";
 }
 
 global Colors {
@@ -66,6 +68,7 @@ global Colors {
     out property <color> cap-text-on-board: #fafafa;
     out property <color> capture: #f59e0b;
     out property <color> error: dark ? #f87171 : #dc2626;
+    out property <color> ok: dark ? #4ade80 : #16a34a;
     out property <color> ahk: #7c3aed;
     out property <color> muted: Palette.foreground.transparentize(0.4);
     out property <color> header: Palette.background.darker(0.04);
@@ -481,6 +484,12 @@ export component AppWindow inherits Window {
     in-out property <bool> ahk-debug;
     in-out property <int> http-port;
     in-out property <string> http-token;
+    // AutoHotkey script next to rules file, and its ahk-http
+    in property <bool> script-running;
+    in property <string> script-text;
+    // 0 = off, 1 = listening, 2 = expected but not answering
+    in property <int> http-state;
+    in property <string> http-text;
     in property <[RuleRow]> rules;
     in property <int> selected-rule: -1;
     in-out property <string> rule-trigger;
@@ -520,6 +529,9 @@ export component AppWindow inherits Window {
     callback ahk-reload();
     callback ahk-settings-edited();
     callback http-new-token();
+    callback script-start();
+    callback script-reload();
+    callback script-stop();
     callback rule-select(int);
     callback rule-add();
     callback rule-add-for-selected();
@@ -933,6 +945,37 @@ export component AppWindow inherits Window {
                             checked <=> root.ahk-debug;
                             enabled: root.ahk-path != "";
                             toggled => { root.ahk-settings-edited(); }
+                        }
+                    }
+
+                    if root.ahk-path != "": HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "AHK"; vertical-alignment: center; font-weight: 600; }
+                        Text {
+                            text: "●";
+                            vertical-alignment: center;
+                            color: root.script-running ? Colors.ok : Colors.muted;
+                        }
+                        Text {
+                            text: root.script-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if !root.script-running: FlatButton { glyph: Icons.play; text: "起動"; clicked => { root.script-start(); } }
+                        if root.script-running: FlatButton { glyph: Icons.refresh; text: "リロード"; clicked => { root.script-reload(); } }
+                        if root.script-running: FlatButton { glyph: Icons.stop; text: "停止"; clicked => { root.script-stop(); } }
+                        Rectangle { width: 12px; }
+                        Text { text: "ahk-http"; vertical-alignment: center; font-weight: 600; }
+                        Text {
+                            text: "●";
+                            vertical-alignment: center;
+                            color: root.http-state == 1 ? Colors.ok : root.http-state == 2 ? Colors.error : Colors.muted;
+                        }
+                        Text {
+                            text: root.http-text;
+                            vertical-alignment: center;
+                            color: root.http-state == 2 ? Colors.error : Palette.foreground;
                         }
                     }
 
