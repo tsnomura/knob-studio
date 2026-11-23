@@ -12,7 +12,8 @@
 ; 登録は dns-sd.exe が動いている間だけ有効で、ahk-http と一緒に起動・終了させる。
 ;
 ; 受け口は ahk-http.exe（knob-studio に同梱、PATH に置く）。このスクリプトが起動・終了させ、
-; アクション名を WM_COPYDATA で受け取る。コンテキストは通常のルールと同じく今のカーソルで決まる。
+; アクション名を WM_COPYDATA で受け取る。コンテキスト（今のカーソル）とアプリ（アクティブウィンドウ）は
+; 通常のルールと同じく決まる。[Rules.<アプリ名>] や [Default] にも書ける。
 ;
 ; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / RULES / HandleTrigger を使う。
 ; ResolveKnob.ahk の LoadRules では、http: のトリガーをホットキーにしないこと:

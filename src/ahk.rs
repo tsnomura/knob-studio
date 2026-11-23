@@ -179,6 +179,28 @@ fn is_scrub_arg(arg: &str) -> bool {
     px_ok && factor_ok && parts.next().is_none()
 }
 
+/// Rules used only while the active window belongs to one of `exes`
+/// (`[Apps] <name>=a.exe,b.exe`, rules in `[Rules.<name>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppRules {
+    pub name: String,
+    pub exes: Vec<String>,
+    pub rules: Vec<Rule>,
+}
+
+/// Splits `a.exe, b.exe` into names.
+pub fn parse_exes(text: &str) -> Vec<String> {
+    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// Rule blocks in evaluation order: global (`[Rules]`), one per app, default (`[Default]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Block {
+    Global,
+    App(usize),
+    Default,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AhkRules {
     pub hold_ms: u32,
@@ -200,7 +222,11 @@ pub struct AhkRules {
     pub mdns_name: String,
     /// Cursor signature and context name.
     pub cursors: Vec<(String, String)>,
+    /// Global rules (`[Rules]`), evaluated before app rules.
     pub rules: Vec<Rule>,
+    pub apps: Vec<AppRules>,
+    /// `[Default]`, evaluated after app rules.
+    pub default_rules: Vec<Rule>,
 }
 
 impl Default for AhkRules {
@@ -218,7 +244,23 @@ impl Default for AhkRules {
             mdns_name: String::new(),
             cursors: vec![],
             rules: vec![],
+            apps: vec![],
+            default_rules: vec![],
         }
+    }
+}
+
+/// `trigger|context|action`.
+fn parse_rule(value: &str) -> Option<Rule> {
+    let mut parts = value.splitn(3, '|').map(str::trim);
+    let (trigger, context, action) = (parts.next()?, parts.next()?, parts.next()?);
+    Some(Rule { trigger: trigger.to_string(), context: context.to_string(), action: action.to_string() })
+}
+
+fn write_rules(out: &mut String, section: &str, rules: &[Rule]) {
+    out.push_str(&format!("[{section}]\n"));
+    for (i, rule) in rules.iter().enumerate() {
+        out.push_str(&format!("{}={}|{}|{}\n", i + 1, rule.trigger.trim(), rule.context.trim(), rule.action.trim()));
     }
 }
 
@@ -235,19 +277,32 @@ fn decode(bytes: &[u8]) -> String {
 impl AhkRules {
     pub fn parse(text: &str) -> Self {
         let mut rules = Self::default();
+        // Section name as written; INI section names ignore case.
         let mut section = String::new();
+        // `[Rules.<name>]` may come before `[Apps]`: (name, rules).
+        let mut app_rules: Vec<(String, Vec<Rule>)> = vec![];
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(';') {
                 continue;
             }
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-                section = name.trim().to_ascii_lowercase();
+                section = name.trim().to_string();
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else { continue };
             let (key, value) = (key.trim(), value.trim());
-            match section.as_str() {
+            let lower = section.to_ascii_lowercase();
+            if let Some(app) = lower.strip_prefix("rules.").map(|_| &section["rules.".len()..]) {
+                if let Some(rule) = parse_rule(value) {
+                    match app_rules.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(app)) {
+                        Some((_, list)) => list.push(rule),
+                        None => app_rules.push((app.to_string(), vec![rule])),
+                    }
+                }
+                continue;
+            }
+            match lower.as_str() {
                 "settings" => match key.to_ascii_lowercase().as_str() {
                     "holdms" => rules.hold_ms = value.parse().unwrap_or(rules.hold_ms),
                     "releasems" => rules.release_ms = value.parse().unwrap_or(rules.release_ms),
@@ -264,20 +319,100 @@ impl AhkRules {
                     _ => {}
                 },
                 "cursors" => rules.cursors.push((key.to_string(), value.to_string())),
-                "rules" => {
-                    let mut parts = value.splitn(3, '|').map(str::trim);
-                    if let (Some(trigger), Some(context), Some(action)) = (parts.next(), parts.next(), parts.next()) {
-                        rules.rules.push(Rule {
-                            trigger: trigger.to_string(),
-                            context: context.to_string(),
-                            action: action.to_string(),
-                        });
-                    }
-                }
+                "apps" => rules.apps.push(AppRules { name: key.to_string(), exes: parse_exes(value), rules: vec![] }),
+                "rules" => rules.rules.extend(parse_rule(value)),
+                "default" => rules.default_rules.extend(parse_rule(value)),
                 _ => {}
             }
         }
+        for (name, list) in app_rules {
+            match rules.apps.iter_mut().find(|a| a.name.eq_ignore_ascii_case(&name)) {
+                Some(app) => app.rules = list,
+                // Kept so that saving doesn't lose them; never used by AHK.
+                None => rules.apps.push(AppRules { name, exes: vec![], rules: list }),
+            }
+        }
         rules
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.apps.len() + 2
+    }
+
+    /// Block of index in evaluation order.
+    pub fn block_at(&self, index: usize) -> Block {
+        match index {
+            0 => Block::Global,
+            i if i <= self.apps.len() => Block::App(i - 1),
+            _ => Block::Default,
+        }
+    }
+
+    pub fn block_index(&self, block: Block) -> usize {
+        match block {
+            Block::Global => 0,
+            Block::App(i) => i + 1,
+            Block::Default => self.apps.len() + 1,
+        }
+    }
+
+    pub fn block(&self, block: Block) -> &Vec<Rule> {
+        match block {
+            Block::Global => &self.rules,
+            Block::App(i) => &self.apps[i].rules,
+            Block::Default => &self.default_rules,
+        }
+    }
+
+    pub fn block_mut(&mut self, block: Block) -> &mut Vec<Rule> {
+        match block {
+            Block::Global => &mut self.rules,
+            Block::App(i) => &mut self.apps[i].rules,
+            Block::Default => &mut self.default_rules,
+        }
+    }
+
+    /// Name shown in GUI, telling evaluation order.
+    pub fn block_label(&self, block: Block) -> String {
+        match block {
+            Block::Global => "グローバル（アプリより先）".into(),
+            Block::App(i) => self.apps[i].name.clone(),
+            Block::Default => "デフォルト（アプリで上書き可）".into(),
+        }
+    }
+
+    /// Rules of all blocks, in evaluation order of an app.
+    pub fn all_rules(&self) -> impl Iterator<Item = &Rule> {
+        self.rules.iter().chain(self.apps.iter().flat_map(|a| &a.rules)).chain(&self.default_rules)
+    }
+
+    /// Problem with app definition, which ResolveKnob.ahk would misread.
+    pub fn app_error(&self, index: usize) -> Option<String> {
+        let app = &self.apps[index];
+        let name = app.name.trim();
+        if name.is_empty() {
+            return Some("アプリ名が空です".into());
+        }
+        if name.contains(['[', ']', '=', ';', '|']) {
+            return Some("アプリ名に [ ] = ; | は使えません".into());
+        }
+        if self.apps[..index].iter().any(|a| a.name.trim().eq_ignore_ascii_case(name)) {
+            return Some(format!("アプリ名 {name} が重複しています"));
+        }
+        if app.exes.is_empty() {
+            return Some("実行ファイル名がありません（例: Resolve.exe）".into());
+        }
+        for exe in &app.exes {
+            if exe.contains(['[', ']', '=', ';', '|', '\\', '/']) {
+                return Some(format!("{exe}: 実行ファイル名だけを書きます（例: Resolve.exe）"));
+            }
+            if let Some(other) = self.apps.iter().enumerate()
+                .find(|(i, a)| *i != index && a.exes.iter().any(|e| e.eq_ignore_ascii_case(exe)))
+            {
+                return Some(format!("{exe} は {} にもあります。実行ファイルは 1 つのアプリにだけ書きます", other.1.name));
+            }
+        }
+        None
     }
 
     /// Random token for `[Http]`.
@@ -310,9 +445,21 @@ impl AhkRules {
         for (signature, context) in &self.cursors {
             out.push_str(&format!("{signature}={context}\n"));
         }
-        out.push_str("\n[Rules]\n");
-        for (i, rule) in self.rules.iter().enumerate() {
-            out.push_str(&format!("{}={}|{}|{}\n", i + 1, rule.trigger.trim(), rule.context.trim(), rule.action.trim()));
+        if !self.apps.is_empty() {
+            out.push_str("\n; アプリ名=実行ファイル名,...（アクティブウィンドウがそれなら [Rules.アプリ名] を使う）\n[Apps]\n");
+            for app in &self.apps {
+                out.push_str(&format!("{}={}\n", app.name.trim(), app.exes.join(",")));
+            }
+        }
+        out.push_str("\n; [Rules]（グローバル）→ [Rules.アプリ名] → [Default] の順に評価する。どれにも合わなければ元のキーを通す。\n");
+        write_rules(&mut out, "Rules", &self.rules);
+        for app in &self.apps {
+            out.push('\n');
+            write_rules(&mut out, &format!("Rules.{}", app.name.trim()), &app.rules);
+        }
+        if !self.default_rules.is_empty() {
+            out.push('\n');
+            write_rules(&mut out, "Default", &self.default_rules);
         }
         out
     }
@@ -328,7 +475,7 @@ impl AhkRules {
     /// Distinct context names used by cursors and rules.
     pub fn contexts(&self) -> Vec<String> {
         let mut contexts: Vec<String> = self.cursors.iter().map(|(_, c)| c.clone())
-            .chain(self.rules.iter().map(|r| r.context.clone()))
+            .chain(self.all_rules().map(|r| r.context.clone()))
             .filter(|c| c != "*" && !c.is_empty())
             .collect();
         contexts.sort();
@@ -440,6 +587,55 @@ MdnsName=hoso-ahk
         assert_eq!(rules.rules[2].http_name(), Some("mute"));
         assert_eq!(rules.rules[0].http_name(), None);
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);
+    }
+
+    #[test]
+    fn app_blocks() {
+        let text = "\
+[Rules.Code]
+1=F13|*|send ^s
+[Apps]
+resolve=Resolve.exe, Fusion.exe
+code=Code.exe
+[Rules]
+1=F14|*|hold Alt
+[rules.resolve]
+1=F13|*|send ^z
+2=F15|scrub|scrub 5
+[Default]
+1=F13|*|send {Esc}
+[Rules.orphan]
+1=F16|*|send a
+";
+        let rules = AhkRules::parse(text);
+        assert_eq!(rules.rules.len(), 1);
+        let names: Vec<&str> = rules.apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["resolve", "code", "orphan"]);
+        assert_eq!(rules.apps[0].exes, ["Resolve.exe", "Fusion.exe"]);
+        assert_eq!(rules.apps[0].rules.len(), 2);
+        assert_eq!(rules.apps[1].rules[0].action, "send ^s");
+        assert!(rules.apps[2].exes.is_empty());
+        assert_eq!(rules.default_rules[0].action, "send {Esc}");
+        assert_eq!(rules.all_rules().count(), 6);
+        assert_eq!(AhkRules::parse(&rules.to_text()), rules);
+
+        assert_eq!(rules.block_count(), 5);
+        assert_eq!(rules.block_at(0), Block::Global);
+        assert_eq!(rules.block_at(2), Block::App(1));
+        assert_eq!(rules.block_at(4), Block::Default);
+        assert_eq!(rules.block_index(Block::Default), 4);
+
+        assert_eq!(rules.app_error(0), None);
+        assert!(rules.app_error(2).is_some(), "no exe");
+        let mut dup = rules.clone();
+        dup.apps[1].exes.push("resolve.EXE".into());
+        assert!(dup.app_error(1).unwrap().contains("resolve"));
+        dup.apps[1].name = "Resolve".into();
+        assert!(dup.app_error(1).unwrap().contains("重複"));
+
+        // Without apps or default, the file looks as before.
+        let plain = AhkRules::parse("[Rules]\n1=F13|*|send a\n").to_text();
+        assert!(!plain.contains("[Apps]\n") && !plain.contains("[Default]\n"));
     }
 
     #[test]

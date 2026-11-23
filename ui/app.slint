@@ -22,6 +22,14 @@ export struct RuleRow {
     error: string,
 }
 
+// Rule block: global, app or default, in evaluation order
+export struct BlockRow {
+    label: string,
+    count: int,
+    error: bool,
+    app: bool,
+}
+
 export struct CursorRow {
     signature: string,
     context: string,
@@ -492,8 +500,20 @@ export component AppWindow inherits Window {
     // 0 = off, 1 = listening, 2 = expected but not answering
     in property <int> http-state;
     in property <string> http-text;
+    in property <[BlockRow]> blocks;
+    in property <int> selected-block;
+    // Selected app block
+    in-out property <string> app-name;
+    in-out property <string> app-exes;
+    in property <string> app-error;
+    // Executables of windows open now, first item is a prompt
+    in property <[string]> running-exes;
+    // Rules of selected block
     in property <[RuleRow]> rules;
     in property <int> selected-rule: -1;
+    // Block of selected rule, index into blocks / block-options (labels)
+    in-out property <int> rule-block;
+    in property <[string]> block-options;
     in-out property <string> rule-trigger;
     in-out property <string> rule-context;
     in-out property <int> rule-kind;
@@ -534,6 +554,13 @@ export component AppWindow inherits Window {
     callback script-start();
     callback script-reload();
     callback script-stop();
+    callback block-select(int);
+    callback app-add();
+    callback app-delete();
+    callback app-edited();
+    callback app-add-exe(string);
+    callback running-exes-refresh();
+    callback rule-to-block(int);
     callback rule-select(int);
     callback rule-add();
     callback rule-add-for-selected();
@@ -1019,32 +1046,109 @@ export component AppWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        spacing: 4px;
-                        alignment: start;
-                        SectionHeader { text: "ルール（上から順に評価）"; vertical-alignment: center; }
-                        Rectangle { width: 8px; }
-                        FlatButton { glyph: Icons.add; text: "追加"; enabled: root.ahk-path != ""; clicked => { root.rule-add(); } }
-                        FlatButton { glyph: Icons.copy; text: "複製"; enabled: root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
-                        FlatButton { glyph: Icons.delete; text: "削除"; enabled: root.selected-rule >= 0; clicked => { root.rule-delete(); } }
-                        FlatButton { glyph: Icons.up; enabled: root.selected-rule > 0; clicked => { root.rule-move(-1); } }
-                        FlatButton { glyph: Icons.down; enabled: root.selected-rule >= 0 && root.selected-rule < root.rules.length - 1; clicked => { root.rule-move(1); } }
-                    }
-                    VerticalLayout {
-                        TableHeader { titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"]; widths: root.rule-widths; }
-                        Rectangle {
-                            vertical-stretch: 1;
-                            min-height: 120px;
-                            border-width: 1px;
-                            border-color: Palette.border;
-                            ScrollView {
-                                VerticalLayout {
-                                    alignment: start;
-                                    for rule[i] in root.rules: TableRow {
-                                        cells: [i + 1, rule.trigger, rule.source, rule.context, rule.action];
-                                        widths: root.rule-widths;
-                                        selected: i == root.selected-rule;
-                                        invalid: rule.error != "";
-                                        clicked => { root.rule-select(i); }
+                        spacing: 8px;
+                        vertical-stretch: 1;
+
+                        // Blocks: global, apps, default
+                        VerticalLayout {
+                            width: 210px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                SectionHeader { text: "評価順"; vertical-alignment: center; }
+                                Rectangle { width: 8px; }
+                                FlatButton { glyph: Icons.add; text: "アプリ"; enabled: root.ahk-path != ""; clicked => { root.app-add(); } }
+                                FlatButton { glyph: Icons.delete; text: "削除"; enabled: root.blocks[root.selected-block].app; clicked => { root.app-delete(); } }
+                            }
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: 120px;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                ScrollView {
+                                    VerticalLayout {
+                                        alignment: start;
+                                        for block[i] in root.blocks: TableRow {
+                                            cells: [block.app ? "  " + block.label : block.label, block.count];
+                                            widths: [160px, 24px];
+                                            selected: i == root.selected-block;
+                                            invalid: block.error;
+                                            clicked => { root.block-select(i); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+
+                            if root.blocks[root.selected-block].app: HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "名前"; vertical-alignment: center; }
+                                LineEdit {
+                                    width: 90px;
+                                    text <=> root.app-name;
+                                    edited(t) => { root.app-edited(); }
+                                }
+                                Text { text: "実行ファイル"; vertical-alignment: center; }
+                                LineEdit {
+                                    min-width: 60px;
+                                    horizontal-stretch: 1;
+                                    text <=> root.app-exes;
+                                    placeholder-text: "Resolve.exe, Fusion.exe";
+                                    edited(t) => { root.app-edited(); }
+                                }
+                                ComboBox {
+                                    width: 130px;
+                                    model: root.running-exes;
+                                    current-index: 0;
+                                    selected(v) => {
+                                        if self.current-index > 0 {
+                                            root.app-add-exe(v);
+                                        }
+                                        self.current-index = 0;
+                                    }
+                                }
+                                FlatButton { glyph: Icons.refresh; clicked => { root.running-exes-refresh(); } }
+                            }
+                            if root.app-error != "": Text {
+                                text: root.app-error;
+                                color: Colors.error;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                SectionHeader { text: "ルール（上から順に評価）"; vertical-alignment: center; }
+                                Rectangle { width: 8px; }
+                                FlatButton { glyph: Icons.add; text: "追加"; enabled: root.ahk-path != ""; clicked => { root.rule-add(); } }
+                                FlatButton { glyph: Icons.copy; text: "複製"; enabled: root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
+                                FlatButton { glyph: Icons.delete; text: "削除"; enabled: root.selected-rule >= 0; clicked => { root.rule-delete(); } }
+                                FlatButton { glyph: Icons.up; enabled: root.selected-rule > 0; clicked => { root.rule-move(-1); } }
+                                FlatButton { glyph: Icons.down; enabled: root.selected-rule >= 0 && root.selected-rule < root.rules.length - 1; clicked => { root.rule-move(1); } }
+                            }
+                            VerticalLayout {
+                                TableHeader { titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"]; widths: root.rule-widths; }
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    min-height: 120px;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    ScrollView {
+                                        VerticalLayout {
+                                            alignment: start;
+                                            for rule[i] in root.rules: TableRow {
+                                                cells: [i + 1, rule.trigger, rule.source, rule.context, rule.action];
+                                                widths: root.rule-widths;
+                                                selected: i == root.selected-rule;
+                                                invalid: rule.error != "";
+                                                clicked => { root.rule-select(i); }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1092,7 +1196,7 @@ export component AppWindow inherits Window {
                         alignment: start;
 
                         if root.selected-rule < 0 && root.selected-cursor < 0: Text {
-                            text: "ルールかカーソルを選択してください。\n\nルールは、トリガー（AHK のキー名）が来たときに、今のカーソルのコンテキストに合う最初のルールの動作を実行します。コンテキスト * はいつでも一致します。";
+                            text: "ルールかカーソルを選択してください。\n\nルールは、トリガー（AHK のキー名）が来たときに、今のカーソルのコンテキストに合う最初のルールの動作を実行します。コンテキスト * はいつでも一致します。\n\nグローバル → アクティブウィンドウのアプリ → デフォルトの順に探し、どれにも合わなければ元のキーをそのまま通します。アプリのルールでデフォルトを上書きし、グローバルはどのアプリでも先に効きます。";
                             color: Colors.muted;
                             wrap: word-wrap;
                         }
@@ -1100,6 +1204,13 @@ export component AppWindow inherits Window {
                         if root.selected-rule >= 0: VerticalLayout {
                             spacing: 6px;
                             Text { text: "ルール " + (root.selected-rule + 1); font-size: 14px; font-weight: 700; }
+
+                            SectionHeader { text: "ブロック（変えると末尾に移動）"; }
+                            ComboBox {
+                                model: root.block-options;
+                                current-index <=> root.rule-block;
+                                selected(v) => { root.rule-to-block(self.current-index); }
+                            }
 
                             SectionHeader { text: "トリガー（AHK のキー名、または http:名前）"; }
                             HorizontalLayout {
