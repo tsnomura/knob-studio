@@ -23,7 +23,7 @@ use ch57x_keyboard_tool::options::DevelOptions;
 use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use strum::IntoEnumIterator as _;
 
-use crate::ahk::{ActionKind, AhkRules, Rule, trigger_of};
+use crate::ahk::{ActionKind, AhkRules, AppRules, Block, Rule, trigger_of};
 use crate::keymap::{KNOB_ACTIONS, Keymap, SlotRef, macro_text, parse_slot};
 use crate::settings::Settings;
 
@@ -108,7 +108,12 @@ struct App {
     activity: Activity,
     log: Vec<String>,
     ahk: Option<AhkDoc>,
+    /// Shown rule block, index in evaluation order (see `AhkRules::block_at`).
+    selected_block: usize,
+    /// Index into rules of shown block.
     selected_rule: Option<usize>,
+    /// Executables of open windows, offered when editing an app.
+    running_exes: Vec<String>,
     selected_cursor: Option<usize>,
     settings: Settings,
     /// AutoHotkey script and ahk-http, updated by background thread.
@@ -122,8 +127,42 @@ impl App {
         self.log.drain(..excess);
     }
 
+    /// Shown block, if a rules file is open.
+    fn block(&self) -> Option<Block> {
+        self.ahk.as_ref().map(|doc| doc.rules.block_at(self.selected_block))
+    }
+
+    /// Rules of shown block.
     fn rules(&self) -> &[Rule] {
-        self.ahk.as_ref().map_or(&[], |doc| &doc.rules.rules)
+        match (&self.ahk, self.block()) {
+            (Some(doc), Some(block)) => doc.rules.block(block),
+            _ => &[],
+        }
+    }
+
+    /// Rules of shown block, marking the file changed.
+    fn rules_mut(&mut self) -> Option<&mut Vec<Rule>> {
+        let block = self.block()?;
+        let doc = self.ahk.as_mut()?;
+        doc.dirty = true;
+        Some(doc.rules.block_mut(block))
+    }
+
+    /// Selected rule of shown block, marking the file changed.
+    fn selected_rule_mut(&mut self) -> Option<&mut Rule> {
+        let index = self.selected_rule?;
+        self.rules_mut()?.get_mut(index)
+    }
+
+    /// Shows block, keeping index valid when apps were removed.
+    fn select_block(&mut self, index: usize) {
+        let count = self.ahk.as_ref().map_or(1, |d| d.rules.block_count());
+        self.selected_block = index.min(count - 1);
+        self.selected_rule = None;
+        self.selected_cursor = None;
+        if matches!(self.block(), Some(Block::App(_))) {
+            self.running_exes = runtime::window_exes();
+        }
     }
 
     /// Labels of slots (all layers) which emit key.
@@ -151,16 +190,11 @@ impl App {
         sources.join(" + ")
     }
 
-    /// Rules fired by key, combinations included.
+    /// Rules of all blocks fired by key, combinations included.
     fn rule_count(&self, key: &str) -> usize {
-        self.rules().iter().filter(|r| r.key() == key).count()
+        self.ahk.as_ref().map_or(0, |doc| doc.rules.all_rules().filter(|r| r.key() == key).count())
     }
 
-    fn mark_ahk_dirty(&mut self) {
-        if let Some(doc) = &mut self.ahk {
-            doc.dirty = true;
-        }
-    }
 }
 
 fn slot_trigger(text: &str) -> Option<String> {
@@ -254,6 +288,42 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_http_token(doc.rules.http_token.clone().into());
         ui.set_mdns_name(doc.rules.mdns_name.clone().into());
     }
+    let blocks: Vec<BlockRow> = doc.map(|d| (0..d.rules.block_count()).map(|i| {
+        let block = d.rules.block_at(i);
+        let rules = d.rules.block(block);
+        let app_error = match block {
+            Block::App(a) => d.rules.app_error(a).is_some(),
+            _ => false,
+        };
+        BlockRow {
+            label: d.rules.block_label(block).into(),
+            count: rules.len() as i32,
+            error: app_error || rules.iter().any(|r| r.error().is_some()),
+            app: matches!(block, Block::App(_)),
+        }
+    }).collect()).unwrap_or_default();
+    ui.set_block_options(string_model(blocks.iter().map(|b| b.label.to_string())));
+    ui.set_blocks(ModelRc::new(VecModel::from(blocks)));
+    ui.set_selected_block(app.selected_block as i32);
+    let app_index = match app.block() {
+        Some(Block::App(a)) => Some(a),
+        _ => None,
+    };
+    if let (Some(doc), Some(a)) = (doc, app_index) {
+        if update_fields {
+            ui.set_app_name(doc.rules.apps[a].name.clone().into());
+            ui.set_app_exes(doc.rules.apps[a].exes.join(", ").into());
+        }
+        ui.set_app_error(doc.rules.app_error(a).unwrap_or_default().into());
+        let known: Vec<&String> = doc.rules.apps.iter().flat_map(|a| &a.exes).collect();
+        let offered = app.running_exes.iter()
+            .filter(|e| !known.iter().any(|k| k.eq_ignore_ascii_case(e)))
+            .cloned();
+        ui.set_running_exes(string_model(std::iter::once("開いているアプリ…".to_string()).chain(offered)));
+    } else {
+        ui.set_app_error("".into());
+    }
+
     let rows: Vec<RuleRow> = app.rules().iter().map(|rule| RuleRow {
         trigger: rule.trigger.clone().into(),
         source: app.rule_sources(rule).into(),
@@ -270,6 +340,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
             Some((kind, arg)) => (ActionKind::ALL.iter().position(|k| *k == kind).unwrap() as i32, arg.to_string()),
             None => (1, rule.action.clone()),
         };
+        ui.set_rule_block(app.selected_block as i32);
         ui.set_rule_trigger(rule.trigger.clone().into());
         ui.set_rule_context(rule.context.clone().into());
         ui.set_rule_kind(kind);
@@ -292,7 +363,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
 
     let mut triggers: Vec<String> = app.keymap.layers.iter()
         .flat_map(|layer| layer.slots().filter_map(|(_, text)| slot_trigger(text)).collect::<Vec<_>>())
-        .chain(app.rules().iter().map(|r| r.trigger.clone()))
+        .chain(doc.into_iter().flat_map(|d| d.rules.all_rules().map(|r| r.trigger.clone())))
         .filter(|t| !t.is_empty())
         .collect();
     triggers.sort();
@@ -354,6 +425,15 @@ fn confirm_discard(what: &str) -> bool {
         .show() == rfd::MessageDialogResult::Yes
 }
 
+fn confirm(question: &str) -> bool {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("確認")
+        .set_description(question)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show() == rfd::MessageDialogResult::Yes
+}
+
 fn poll_control(control: &AtomicU8) -> Option<Control> {
     match control.swap(0, Ordering::SeqCst) {
         1 => Some(Control::Skip),
@@ -384,7 +464,9 @@ fn main() -> Result<()> {
         activity: Activity::Idle,
         log: vec![],
         ahk: None,
+        selected_block: 0,
         selected_rule: None,
+        running_exes: vec![],
         selected_cursor: None,
         settings: settings.clone(),
         runtime: runtime::Status::default(),
@@ -768,8 +850,7 @@ fn main() -> Result<()> {
         match AhkDoc::load(path.clone()) {
             Ok(doc) => {
                 app.ahk = Some(doc);
-                app.selected_rule = None;
-                app.selected_cursor = None;
+                app.select_block(0);
                 app.settings.ahk_rules_path = Some(path.clone());
                 app.settings.save();
                 ui.set_status(format!("{} を開きました。", path.display()).into());
@@ -781,8 +862,19 @@ fn main() -> Result<()> {
 
     ui.on_ahk_save(with_app!(|ui, app| {
         let Some(doc) = &mut app.ahk else { return };
-        let errors: Vec<String> = doc.rules.rules.iter().enumerate()
-            .filter_map(|(i, r)| r.error().map(|e| format!("ルール {}: {e}", i + 1)))
+        let rules = &doc.rules;
+        let errors: Vec<String> = (0..rules.apps.len())
+            .filter_map(|a| rules.app_error(a).map(|e| format!("アプリ {}: {e}", rules.apps[a].name)))
+            .chain((0..rules.block_count()).flat_map(|b| {
+                let block = rules.block_at(b);
+                let label = match block {
+                    Block::Global => "グローバル".to_string(),
+                    Block::App(a) => rules.apps[a].name.clone(),
+                    Block::Default => "デフォルト".to_string(),
+                };
+                rules.block(block).iter().enumerate()
+                    .filter_map(move |(i, r)| r.error().map(|e| format!("{label} のルール {}: {e}", i + 1)))
+            }))
             .collect();
         if !errors.is_empty() {
             ui.set_status(format!("保存できません: {}", errors.join(" / ")).into());
@@ -806,8 +898,7 @@ fn main() -> Result<()> {
         match AhkDoc::load(path) {
             Ok(doc) => {
                 app.ahk = Some(doc);
-                app.selected_rule = None;
-                app.selected_cursor = None;
+                app.select_block(app.selected_block);
                 ui.set_status("AHK ルールを再読み込みしました。".into());
             }
             Err(e) => ui.set_status(format!("{e:#}").into()),
@@ -848,11 +939,10 @@ fn main() -> Result<()> {
     }));
 
     let add_rule = |app: &mut App, trigger: String| {
-        let Some(doc) = &mut app.ahk else { return };
-        doc.rules.rules.push(Rule { trigger, context: "*".into(), action: "send {Down}".into() });
-        app.selected_rule = Some(doc.rules.rules.len() - 1);
+        let Some(rules) = app.rules_mut() else { return };
+        rules.push(Rule { trigger, context: "*".into(), action: "send {Down}".into() });
+        app.selected_rule = Some(rules.len() - 1);
         app.selected_cursor = None;
-        app.mark_ahk_dirty();
     };
 
     ui.on_rule_add(with_app!(|ui, app| {
@@ -867,43 +957,123 @@ fn main() -> Result<()> {
     }));
 
     ui.on_rule_delete(with_app!(|ui, app| {
-        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
-        doc.rules.rules.remove(index);
-        doc.dirty = true;
+        let Some(index) = app.selected_rule else { return };
+        let Some(rules) = app.rules_mut().filter(|r| index < r.len()) else { return };
+        rules.remove(index);
         app.selected_rule = None;
         refresh(&ui, app, true);
     }));
 
     // Copy goes right below the original and gets selected, to edit it next.
     ui.on_rule_duplicate(with_app!(|ui, app| {
-        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
-        let copy = doc.rules.rules[index].clone();
-        doc.rules.rules.insert(index + 1, copy);
-        doc.dirty = true;
+        let Some(index) = app.selected_rule else { return };
+        let Some(rules) = app.rules_mut().filter(|r| index < r.len()) else { return };
+        rules.insert(index + 1, rules[index].clone());
         app.selected_rule = Some(index + 1);
         refresh(&ui, app, true);
     }));
 
     ui.on_rule_move(with_app!(|ui, app, delta| {
-        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
+        let Some(index) = app.selected_rule else { return };
         let target = index as i32 + delta;
-        if target < 0 || target as usize >= doc.rules.rules.len() {
-            return;
-        }
-        doc.rules.rules.swap(index, target as usize);
-        doc.dirty = true;
+        let Some(rules) = app.rules_mut().filter(|r| index < r.len() && target >= 0 && (target as usize) < r.len()) else { return };
+        rules.swap(index, target as usize);
         app.selected_rule = Some(target as usize);
         refresh(&ui, app, true);
     }));
 
+    // Moves selected rule to end of another block and shows it there.
+    ui.on_rule_to_block(with_app!(|ui, app, target| {
+        let (Some(index), Some(from)) = (app.selected_rule, app.block()) else { return };
+        let Some(doc) = &mut app.ahk else { return };
+        let target = doc.rules.block_at(target.max(0) as usize);
+        if target == from || index >= doc.rules.block(from).len() {
+            return;
+        }
+        let rule = doc.rules.block_mut(from).remove(index);
+        let rules = doc.rules.block_mut(target);
+        rules.push(rule);
+        let new_index = rules.len() - 1;
+        doc.dirty = true;
+        let block_index = doc.rules.block_index(target);
+        app.select_block(block_index);
+        app.selected_rule = Some(new_index);
+        ui.set_status(format!("ルールを {} に移しました。", app.ahk.as_ref().unwrap().rules.block_label(target)).into());
+        refresh(&ui, app, true);
+    }));
+
     ui.on_rule_edited(with_app!(|ui, app| {
-        let (Some(doc), Some(index)) = (&mut app.ahk, app.selected_rule) else { return };
         let kind = ActionKind::ALL.get(ui.get_rule_kind() as usize).unwrap_or(&ActionKind::Send).name();
-        let rule = &mut doc.rules.rules[index];
+        let Some(rule) = app.selected_rule_mut() else { return };
         rule.trigger = ui.get_rule_trigger().trim().to_string();
         rule.context = ui.get_rule_context().trim().to_string();
         rule.action = format!("{kind} {}", ui.get_rule_arg().trim());
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_block_select(with_app!(|ui, app, index| {
+        app.select_block(index.max(0) as usize);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_app_add(with_app!(|ui, app| {
+        let Some(doc) = &mut app.ahk else { return };
+        let name = (1..).map(|n| format!("app{n}"))
+            .find(|n| !doc.rules.apps.iter().any(|a| a.name.eq_ignore_ascii_case(n)))
+            .unwrap();
+        doc.rules.apps.push(AppRules { name, ..Default::default() });
         doc.dirty = true;
+        let index = doc.rules.block_index(Block::App(doc.rules.apps.len() - 1));
+        app.select_block(index);
+        ui.set_status("アプリを追加しました。名前と実行ファイル名（Resolve.exe など）を入れてください。".into());
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_app_delete(with_app!(|ui, app| {
+        let Some(Block::App(a)) = app.block() else { return };
+        let Some(doc) = &mut app.ahk else { return };
+        let count = doc.rules.apps[a].rules.len();
+        if count > 0 && !confirm(&format!("{} とそのルール {count} 件を削除しますか？", doc.rules.apps[a].name)) {
+            return;
+        }
+        doc.rules.apps.remove(a);
+        doc.dirty = true;
+        app.select_block(app.selected_block);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_app_edited(with_app!(|ui, app| {
+        let Some(Block::App(a)) = app.block() else { return };
+        let Some(doc) = &mut app.ahk else { return };
+        let def = &mut doc.rules.apps[a];
+        def.name = ui.get_app_name().trim().to_string();
+        def.exes = ahk::parse_exes(&ui.get_app_exes());
+        doc.dirty = true;
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_app_add_exe(with_app!(|ui, app, exe| {
+        let Some(Block::App(a)) = app.block() else { return };
+        let Some(doc) = &mut app.ahk else { return };
+        let apps = &mut doc.rules.apps;
+        if !apps[a].exes.iter().any(|e| e.eq_ignore_ascii_case(&exe)) {
+            apps[a].exes.push(exe.to_string());
+            // A new app (named app<n> by app-add) is named after its first executable.
+            let unnamed = apps[a].name.strip_prefix("app").is_some_and(|n| n.parse::<u32>().is_ok());
+            if unnamed && apps[a].exes.len() == 1 {
+                let lower = exe.to_lowercase();
+                let stem = lower.strip_suffix(".exe").unwrap_or(&lower).to_string();
+                if !apps.iter().any(|o| o.name.eq_ignore_ascii_case(&stem)) {
+                    apps[a].name = stem;
+                }
+            }
+            doc.dirty = true;
+        }
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_running_exes_refresh(with_app!(|ui, app| {
+        app.running_exes = runtime::window_exes();
         refresh(&ui, app, false);
     }));
 
@@ -946,6 +1116,9 @@ fn main() -> Result<()> {
         match AhkDoc::load(doc.path.clone()) {
             Ok(new_doc) => {
                 *doc = new_doc;
+                if app.selected_block >= doc.rules.block_count() {
+                    app.select_block(app.selected_block);
+                }
                 app.add_log("ahk: ルールファイルの変更を読み込みました".into());
                 refresh(&ui, app, true);
             }

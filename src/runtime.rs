@@ -13,10 +13,14 @@ use std::ptr;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowTextW, PostMessageW, SW_SHOWNORMAL, WM_COMMAND,
+    EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_COMMAND,
 };
 
 /// Tray menu commands of AutoHotkey main window.
@@ -113,6 +117,45 @@ fn running_scripts() -> Vec<Script> {
     let mut scripts = Vec::new();
     unsafe { EnumWindows(Some(add), &mut scripts as *mut Vec<Script> as LPARAM) };
     scripts
+}
+
+/// Executable names of visible titled windows, for picking apps of rules.
+pub fn window_exes() -> Vec<String> {
+    unsafe extern "system" fn add(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let exes = unsafe { &mut *(lparam as *mut Vec<String>) };
+        if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+            return 1;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if let Some(exe) = process_exe(pid) {
+            exes.push(exe);
+        }
+        1
+    }
+
+    let mut exes: Vec<String> = Vec::new();
+    unsafe { EnumWindows(Some(add), &mut exes as *mut Vec<String> as LPARAM) };
+    exes.sort_by_key(|e| e.to_lowercase());
+    exes.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    exes
+}
+
+/// File name of process executable.
+fn process_exe(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) };
+    unsafe { CloseHandle(process) };
+    if ok == 0 {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&path[..len as usize]));
+    path.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

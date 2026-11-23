@@ -39,6 +39,32 @@ cargo install --locked --path .
 
 Settings (last opened files): `%APPDATA%\knob-studio\settings.txt`.
 
+## Rules per application
+
+Rules are grouped in blocks, evaluated in this order (each top-down, first
+match wins):
+
+```
+[Rules]            global: in every app, before the app's rules
+[Rules.<name>]     only while the active window's executable is in [Apps] <name>
+[Default]          after the app's rules, so an app can override it
+```
+
+```ini
+[Apps]
+resolve=Resolve.exe,Fusion.exe
+
+[Rules.resolve]
+1=F13|*|send ^s
+```
+
+If no rule matches, the original key is passed through. Each executable may
+belong to one app only. In the AHK rules page, pick the block on the left;
+"+ アプリ" adds an app (its executables can be picked from open windows), and
+the rule inspector moves a rule to another block. Files without `[Apps]` and
+`[Default]` work as before, except that a key no rule matches used to be
+swallowed.
+
 ## HTTP actions (ahk-http)
 
 Rules with trigger `http:<name>` can be fired from the LAN (phone, other PC):
@@ -65,7 +91,7 @@ phone ──HTTP──▶ ahk-http.exe ──WM_COPYDATA──▶ HttpBridge.ahk
                 (port and token from knob_rules.ini)
 ```
 
-Context works as for other rules (current cursor). `hold` cannot be used with
+Context and app work as for other rules (current cursor, active window). `hold` cannot be used with
 `http:` triggers, since HTTP has no release.
 
 Setup:
