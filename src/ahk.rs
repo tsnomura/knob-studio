@@ -75,6 +75,26 @@ impl Rule {
             }
         } else if self.trigger_keys().iter().any(|k| k.is_empty()) {
             return Some("組み合わせは F15+F18 のように書きます".into());
+        } else {
+            let keys = self.trigger_keys();
+            for (i, key) in keys.iter().enumerate() {
+                if !key.contains(':') {
+                    continue;
+                }
+                let Some(name) = key.strip_prefix(SHUTTLE_PREFIX) else {
+                    return Some(format!("{key}: コロン付きのトリガーは http:名前 か shuttle:… だけです（http: は組み合わせに使えません）"));
+                };
+                match shuttle_held(name) {
+                    None => return Some(format!("{key}: shuttle: の後は b1〜b5 / jogR / jogL / ringR / ringL / ring0 / ringR1〜ringR7 / ringL1〜ringL7 です")),
+                    Some(false) if i + 1 < keys.len() => {
+                        return Some(format!("{key} には押している間がないので、組み合わせの前半には使えません"));
+                    }
+                    Some(false) if matches!(self.parsed_action(), Some((ActionKind::Hold, _))) => {
+                        return Some(format!("{key} には離す合図がないので hold は使えません"));
+                    }
+                    _ => {}
+                }
+            }
         }
         if self.context.trim().is_empty() {
             return Some("コンテキストが空です（どれでもよいなら *）".into());
@@ -103,6 +123,44 @@ pub const HTTP_PREFIX: &str = "http:";
 pub fn is_http_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Contour ShuttleXpress, read by `ShuttleBridge.ahk`: `shuttle:<name>`.
+pub const SHUTTLE_PREFIX: &str = "shuttle:";
+
+/// Shuttle triggers offered in the trigger list. Ring positions
+/// (`ringR1`..`ringR7`, `ringL1`..`ringL7`) can be typed.
+pub const SHUTTLE_TRIGGERS: [&str; 10] = [
+    "shuttle:b1", "shuttle:b2", "shuttle:b3", "shuttle:b4", "shuttle:b5",
+    "shuttle:jogL", "shuttle:jogR", "shuttle:ringL", "shuttle:ringR", "shuttle:ring0",
+];
+
+/// Whether shuttle trigger `name` (after `shuttle:`) has a held state:
+/// buttons and ring positions do, jog clicks, ring repeats and ring0 don't.
+/// None if there is no such trigger.
+fn shuttle_held(name: &str) -> Option<bool> {
+    let position = |s: &str| matches!(s.as_bytes(), [b'1'..=b'7']);
+    match name {
+        "jogR" | "jogL" | "ringR" | "ringL" | "ring0" => Some(false),
+        _ if name.strip_prefix('b').is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'5'])) => Some(true),
+        _ if name.strip_prefix("ringR").or_else(|| name.strip_prefix("ringL")).is_some_and(position) => Some(true),
+        _ => None,
+    }
+}
+
+/// Where shuttle trigger comes from, e.g. "Shuttle ジョグ右".
+pub fn shuttle_label(key: &str) -> Option<String> {
+    let name = key.strip_prefix(SHUTTLE_PREFIX)?;
+    shuttle_held(name)?;
+    Some(format!("Shuttle {}", match name {
+        "jogR" => "ジョグ右".into(),
+        "jogL" => "ジョグ左".into(),
+        "ringR" => "リング右（くり返し）".into(),
+        "ringL" => "リング左（くり返し）".into(),
+        "ring0" => "リング中央".into(),
+        _ if name.starts_with('b') => format!("ボタン{}", &name[1..]),
+        _ => format!("リング{}{}", if name.starts_with("ringR") { "右" } else { "左" }, &name[5..]),
+    }))
 }
 
 /// AHK `Send` prefix of modifier written as word (`Ctrl+`, `Alt+`, ...).
@@ -211,6 +269,9 @@ pub struct AhkRules {
     pub accel_ramp_steps: u32,
     /// Physical mouse movement, buttons and wheel are blocked while scrubbing.
     pub block_mouse: bool,
+    /// Interval of `shuttle:ringR`/`ringL` repeats at ring position 1 and 7.
+    pub shuttle_slow_ms: u32,
+    pub shuttle_fast_ms: u32,
     /// AHK writes knob_debug.log.
     pub debug: bool,
     /// `ahk-http` listens on this port of all interfaces.
@@ -238,6 +299,8 @@ impl Default for AhkRules {
             accel_ramp_steps: 12,
             // ResolveKnob.ahk blocks when the setting is missing.
             block_mouse: true,
+            shuttle_slow_ms: 400,
+            shuttle_fast_ms: 30,
             debug: false,
             http_port: 8765,
             http_token: String::new(),
@@ -309,6 +372,8 @@ impl AhkRules {
                     "accelgapms" => rules.accel_gap_ms = value.parse().unwrap_or(rules.accel_gap_ms),
                     "accelrampsteps" => rules.accel_ramp_steps = value.parse().unwrap_or(rules.accel_ramp_steps),
                     "blockmouse" => rules.block_mouse = value == "1",
+                    "shuttleslowms" => rules.shuttle_slow_ms = value.parse().unwrap_or(rules.shuttle_slow_ms),
+                    "shuttlefastms" => rules.shuttle_fast_ms = value.parse().unwrap_or(rules.shuttle_fast_ms),
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
@@ -432,9 +497,11 @@ impl AhkRules {
         out.push_str("; ResolveKnob.ahk の設定。knob-studio からも編集できる。\n");
         out.push_str("[Settings]\n");
         out.push_str(&format!(
-            "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nBlockMouse={}\nDebug={}\n\n",
+            "HoldMs={}\nReleaseMs={}\nAccelGapMs={}\nAccelRampSteps={}\nBlockMouse={}\nDebug={}\n",
             self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.block_mouse as u8, self.debug as u8,
         ));
+        out.push_str("; ShuttleXpress のリングを傾けている間の shuttle:ringR / ringL の間隔（1 段目 / 7 段目）\n");
+        out.push_str(&format!("ShuttleSlowMs={}\nShuttleFastMs={}\n\n", self.shuttle_slow_ms, self.shuttle_fast_ms));
         out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
         out.push_str("; MdnsName: Android 用に <名前>.local を Bonjour（dns-sd）で知らせる。空なら知らせない。\n");
         out.push_str(&format!(
@@ -553,6 +620,7 @@ mod tests {
 HoldMs=400
 ReleaseMs=90
 AccelRampSteps=20
+ShuttleSlowMs=300
 Debug=1
 
 [Http]
@@ -578,6 +646,7 @@ MdnsName=hoso-ahk
         assert!(rules.block_mouse, "missing BlockMouse means on, as in ResolveKnob.ahk");
         assert!(!AhkRules::parse("[Settings]\nBlockMouse=0\n").block_mouse);
         assert_eq!((rules.accel_gap_ms, rules.accel_ramp_steps), (800, 20));
+        assert_eq!((rules.shuttle_slow_ms, rules.shuttle_fast_ms), (300, 30));
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
         assert_eq!((rules.http_port, rules.http_token.as_str()), (9000, "abc123"));
@@ -693,6 +762,35 @@ code=Code.exe
         assert!(http("http:a.b", "send a").error().is_some());
         assert!(http("http:a+b", "send a").error().is_some());
         assert!(http("http:grab", "hold LButton").error().is_some());
+
+        let shuttle = |trigger: &str, action: &str| Rule { trigger: trigger.into(), context: "*".into(), action: action.into() };
+        assert_eq!(shuttle("shuttle:jogR", "scrub 5 x4").error(), None);
+        assert_eq!(shuttle("shuttle:b1", "hold Ctrl").error(), None);
+        assert_eq!(shuttle("shuttle:ringL7", "hold Shift").error(), None);
+        assert_eq!(shuttle("shuttle:b1+shuttle:jogR", "send {Right}").error(), None);
+        assert_eq!(shuttle("F13+shuttle:ringR", "send {Down}").error(), None);
+        assert_eq!(shuttle("shuttle:ringR3+F18", "send a").error(), None);
+        assert!(shuttle("shuttle:jogR", "hold Ctrl").error().unwrap().contains("hold"));
+        assert!(shuttle("shuttle:ring0", "hold Ctrl").error().is_some());
+        assert!(shuttle("shuttle:jogR+F18", "send a").error().unwrap().contains("前半"));
+        for bad in ["shuttle:b6", "shuttle:b0", "shuttle:ringR8", "shuttle:ringR", "shuttle:jog", "shuttle:", "shuttle:B1"] {
+            let error = shuttle(&format!("{bad}+F18"), "send a").error();
+            if bad == "shuttle:ringR" {
+                assert!(error.unwrap().contains("前半"), "{bad}");
+            } else {
+                assert!(error.unwrap().contains("shuttle: の後"), "{bad}");
+            }
+        }
+        assert!(shuttle("foo:bar", "send a").error().is_some());
+        assert!(shuttle("F13+http:mute", "send a").error().is_some());
+        assert!(SHUTTLE_TRIGGERS.iter().all(|t| shuttle(t, "send a").error().is_none()));
+
+        assert_eq!(shuttle_label("shuttle:b3").as_deref(), Some("Shuttle ボタン3"));
+        assert_eq!(shuttle_label("shuttle:jogL").as_deref(), Some("Shuttle ジョグ左"));
+        assert_eq!(shuttle_label("shuttle:ringR4").as_deref(), Some("Shuttle リング右4"));
+        assert_eq!(shuttle_label("shuttle:ringL").as_deref(), Some("Shuttle リング左（くり返し）"));
+        assert_eq!(shuttle_label("shuttle:x"), None);
+        assert_eq!(shuttle_label("F13"), None);
     }
 
     #[test]
