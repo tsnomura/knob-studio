@@ -133,6 +133,30 @@ curl -X POST -H "Authorization: Bearer <token>" http://<pc>.local:8765/action/mu
 If AutoHotkey runs as administrator, `ahk-http.exe` started by it is elevated
 too, so messages are not blocked by UIPI.
 
+## Contour ShuttleXpress
+
+`extras/ahk/ShuttleBridge.ahk` reads a ShuttleXpress (VID 0B33 / PID 0020)
+with Raw Input and fires rules with these triggers:
+
+| Trigger | When |
+|---|---|
+| `shuttle:b1` … `shuttle:b5` | buttons, left to right (press and release, `hold` works) |
+| `shuttle:jogR` / `shuttle:jogL` | each click of the inner jog wheel |
+| `shuttle:ringR` / `shuttle:ringL` | repeatedly while the outer ring is turned, faster the further (`[Settings] ShuttleSlowMs` at position 1 to `ShuttleFastMs` at 7) |
+| `shuttle:ringR1` … `ringR7`, `shuttle:ringL1` … `ringL7` | while the ring is at that position (`hold` works) |
+| `shuttle:ring0` | when the ring returns to the center |
+
+Buttons and ring positions can start a combination
+(`shuttle:b1+shuttle:jogR`, `shuttle:b2+F18`). Jog, `ringR`/`ringL` and
+`ring0` have no release, so they cannot use `hold` or start a combination.
+If both `ringR` and `ringR3` have rules, both fire.
+
+Setup: uninstall Contour's own software (it reads the same device), copy
+`extras/ahk/ShuttleBridge.ahk` next to `ResolveKnob.ahk` and include it after
+it. `ResolveKnob.ahk` must not register triggers containing `:` as hotkeys
+nor pass them through, and must check `VIRTUAL_DOWN` for such prefixes of a
+combination (done in `tsnomura/ahk`).
+
 ## License
 
 MIT. The `ch57x-keyboard-tool` library is MIT as well (© Mikhail Trishchenkov).

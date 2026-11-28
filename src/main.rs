@@ -23,7 +23,7 @@ use ch57x_keyboard_tool::options::DevelOptions;
 use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use strum::IntoEnumIterator as _;
 
-use crate::ahk::{ActionKind, AhkRules, AppRules, Block, Rule, trigger_of};
+use crate::ahk::{ActionKind, AhkRules, AppRules, Block, Rule, SHUTTLE_TRIGGERS, shuttle_label, trigger_of};
 use crate::keymap::{KNOB_ACTIONS, Keymap, SlotRef, macro_text, parse_slot};
 use crate::settings::Settings;
 
@@ -167,6 +167,9 @@ impl App {
 
     /// Labels of slots (all layers) which emit key.
     fn key_sources(&self, key: &str) -> String {
+        if let Some(label) = shuttle_label(key) {
+            return label;
+        }
         let many_layers = self.keymap.layers.len() > 1;
         self.keymap.layers.iter().enumerate()
             .flat_map(|(l, layer)| layer.slots().filter_map(move |(slot, text)| {
@@ -364,6 +367,7 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     let mut triggers: Vec<String> = app.keymap.layers.iter()
         .flat_map(|layer| layer.slots().filter_map(|(_, text)| slot_trigger(text)).collect::<Vec<_>>())
         .chain(doc.into_iter().flat_map(|d| d.rules.all_rules().map(|r| r.trigger.clone())))
+        .chain(SHUTTLE_TRIGGERS.map(String::from))
         .filter(|t| !t.is_empty())
         .collect();
     triggers.sort();
