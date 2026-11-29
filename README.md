@@ -159,6 +159,12 @@ ring with a button can trim. Keys sent by ring position rules are paced
 `[Settings] ShuttleKeyDelayMs` apart (default 40; DaVinci Resolve drops
 `l`s sent at once), and positions passed while turning are skipped.
 
+The Shuttle page draws the device: buttons B1–B5, the jog halves, the ring
+positions L7 … 0 … R7 around it and the ring repeats. Clicking a part lists
+the rules of all blocks that use it (combinations included; a row opens the
+rule in the AHK rules page) and adds a rule or a combination for it to the
+block shown in the AHK rules page. The ring settings above are edited there.
+
 Setup: uninstall Contour's own software (it reads the same device), save the
 rules once in knob-studio and include `ShuttleBridge.ahk` after
 `ResolveKnob.ahk` (`#Include *i` skips it until it is written). `ResolveKnob.ahk` must not register triggers containing `:` as hotkeys

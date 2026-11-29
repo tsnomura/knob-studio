@@ -154,6 +154,23 @@ fn shuttle_held(name: &str) -> Option<bool> {
     }
 }
 
+/// All shuttle triggers, in the order the Shuttle page draws them:
+/// `b1`..`b5`, `jogL`, `jogR`, `ringL`, `ringR`, `ring0`, `ringR1`..`ringR7`, `ringL1`..`ringL7`.
+pub fn shuttle_parts() -> Vec<String> {
+    let mut parts: Vec<String> = (1..=SHUTTLE_BUTTONS).map(|i| format!("b{i}")).collect();
+    parts.extend(["jogL", "jogR", "ringL", "ringR", "ring0"].map(String::from));
+    for side in ["R", "L"] {
+        parts.extend((1..=SHUTTLE_RING_STEPS).map(|i| format!("ring{side}{i}")));
+    }
+    parts.into_iter().map(|p| format!("{SHUTTLE_PREFIX}{p}")).collect()
+}
+
+/// Shuttle trigger with a held state (buttons, ring positions), which can
+/// start a combination and use `hold`.
+pub fn shuttle_has_held(key: &str) -> bool {
+    key.strip_prefix(SHUTTLE_PREFIX).and_then(shuttle_held) == Some(true)
+}
+
 /// `ShuttleBridge.ahk`: the trigger names above, then `shuttle_bridge.ahk`.
 pub fn shuttle_bridge() -> String {
     let name = |n: &str| format!("\"{SHUTTLE_PREFIX}{n}\"");
@@ -855,6 +872,14 @@ code=Code.exe
         assert_eq!(names.len(), 5 + 5 + 14);
         assert!(names.iter().all(|n| shuttle_label(n).is_some()), "{names:?}");
         assert!(SHUTTLE_TRIGGERS.iter().all(|t| names.contains(t)));
+        // The Shuttle page draws parts by index.
+        let parts = shuttle_parts();
+        assert_eq!(parts.len(), names.len());
+        assert!(parts.iter().all(|p| names.contains(&p.as_str())));
+        assert_eq!((parts[4].as_str(), parts[5].as_str(), parts[9].as_str()), ("shuttle:b5", "shuttle:jogL", "shuttle:ring0"));
+        assert_eq!((parts[10].as_str(), parts[23].as_str()), ("shuttle:ringR1", "shuttle:ringL7"));
+        assert!(shuttle_has_held("shuttle:b1") && shuttle_has_held("shuttle:ringL3"));
+        assert!(!shuttle_has_held("shuttle:jogR") && !shuttle_has_held("shuttle:ring0") && !shuttle_has_held("F13"));
         assert!(header.contains("global SHUTTLE_RING_L_POSITIONS := [\"shuttle:ringL1\","));
         // The script uses only names from the header.
         let body = include_str!("shuttle_bridge.ahk");

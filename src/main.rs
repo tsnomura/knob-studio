@@ -23,7 +23,10 @@ use ch57x_keyboard_tool::options::DevelOptions;
 use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use strum::IntoEnumIterator as _;
 
-use crate::ahk::{ActionKind, AhkRules, AppRules, Block, Rule, SHUTTLE_TRIGGERS, shuttle_label, trigger_of};
+use crate::ahk::{
+    ActionKind, AhkRules, AppRules, Block, Rule, SHUTTLE_PREFIX, SHUTTLE_TRIGGERS, shuttle_has_held, shuttle_label,
+    shuttle_parts, trigger_of,
+};
 use crate::keymap::{KNOB_ACTIONS, Keymap, SlotRef, macro_text, parse_slot};
 use crate::settings::Settings;
 
@@ -117,6 +120,8 @@ struct App {
     /// Executables of open windows, offered when editing an app.
     running_exes: Vec<String>,
     selected_cursor: Option<usize>,
+    /// Part on the Shuttle page, index into `shuttle_parts()`.
+    selected_shuttle: Option<usize>,
     settings: Settings,
     /// AutoHotkey script and ahk-http, updated by background thread.
     runtime: runtime::Status,
@@ -198,6 +203,16 @@ impl App {
     /// Rules of all blocks fired by key, combinations included.
     fn rule_count(&self, key: &str) -> usize {
         self.ahk.as_ref().map_or(0, |doc| doc.rules.all_rules().filter(|r| r.key() == key).count())
+    }
+
+    /// Rules of all blocks with key anywhere in trigger: (block index, rule index).
+    fn rules_using(&self, key: &str) -> Vec<(usize, usize)> {
+        let Some(doc) = &self.ahk else { return vec![] };
+        (0..doc.rules.block_count())
+            .flat_map(|b| doc.rules.block(doc.rules.block_at(b)).iter().enumerate()
+                .filter(|(_, r)| r.trigger_keys().contains(&key))
+                .map(move |(i, _)| (b, i)))
+            .collect()
     }
 
 }
@@ -292,6 +307,9 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         ui.set_http_port(doc.rules.http_port as i32);
         ui.set_http_token(doc.rules.http_token.clone().into());
         ui.set_mdns_name(doc.rules.mdns_name.clone().into());
+        ui.set_shuttle_slow_ms(doc.rules.shuttle_slow_ms as i32);
+        ui.set_shuttle_fast_ms(doc.rules.shuttle_fast_ms as i32);
+        ui.set_shuttle_key_delay_ms(doc.rules.shuttle_key_delay_ms as i32);
     }
     let blocks: Vec<BlockRow> = doc.map(|d| (0..d.rules.block_count()).map(|i| {
         let block = d.rules.block_at(i);
@@ -388,6 +406,41 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     if update_fields && let Some((_, context)) = app.selected_cursor.and_then(|i| doc?.rules.cursors.get(i)) {
         ui.set_cursor_context(context.clone().into());
     }
+
+    // Shuttle page
+    let parts = shuttle_parts();
+    let label = |trigger: &str| shuttle_label(trigger).unwrap_or_default().trim_start_matches("Shuttle ").to_string();
+    let part_rows: Vec<ShuttlePart> = parts.iter().map(|trigger| ShuttlePart {
+        name: trigger.trim_start_matches(SHUTTLE_PREFIX).into(),
+        label: label(trigger).into(),
+        count: app.rules_using(trigger).len() as i32,
+    }).collect();
+    ui.set_shuttle_parts(ModelRc::new(VecModel::from(part_rows)));
+    ui.set_shuttle_selected(app.selected_shuttle.map_or(-1, |i| i as i32));
+    let selected = app.selected_shuttle.and_then(|i| parts.get(i));
+    ui.set_shuttle_trigger(selected.cloned().unwrap_or_default().into());
+    ui.set_shuttle_label(selected.map(|t| label(t)).unwrap_or_default().into());
+    ui.set_shuttle_held(selected.is_some_and(|t| shuttle_has_held(t)));
+    let shuttle_rules: Vec<ShuttleRuleRow> = match (selected, doc) {
+        (Some(trigger), Some(doc)) => app.rules_using(trigger).into_iter().map(|(b, i)| {
+            let block = doc.rules.block_at(b);
+            let rule = &doc.rules.block(block)[i];
+            ShuttleRuleRow {
+                block: b as i32,
+                rule: i as i32,
+                block_label: match block {
+                    Block::Global => "グローバル".to_string(),
+                    Block::App(a) => doc.rules.apps[a].name.clone(),
+                    Block::Default => "デフォルト".to_string(),
+                }.into(),
+                trigger: rule.trigger.clone().into(),
+                action: rule.action.clone().into(),
+                error: rule.error().is_some(),
+            }
+        }).collect(),
+        _ => vec![],
+    };
+    ui.set_shuttle_rules(ModelRc::new(VecModel::from(shuttle_rules)));
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -474,6 +527,7 @@ fn main() -> Result<()> {
         selected_rule: None,
         running_exes: vec![],
         selected_cursor: None,
+        selected_shuttle: None,
         settings: settings.clone(),
         runtime: runtime::Status::default(),
     }));
@@ -921,6 +975,9 @@ fn main() -> Result<()> {
         doc.rules.http_port = ui.get_http_port().clamp(1, 65535) as u16;
         doc.rules.http_token = ui.get_http_token().trim().to_string();
         doc.rules.mdns_name = ahk::normalize_mdns_name(&ui.get_mdns_name());
+        doc.rules.shuttle_slow_ms = ui.get_shuttle_slow_ms().max(1) as u32;
+        doc.rules.shuttle_fast_ms = ui.get_shuttle_fast_ms().max(1) as u32;
+        doc.rules.shuttle_key_delay_ms = ui.get_shuttle_key_delay_ms().max(0) as u32;
         doc.dirty = true;
         refresh(&ui, app, false);
     }));
@@ -959,6 +1016,29 @@ fn main() -> Result<()> {
     ui.on_rule_add_for_selected(with_app!(|ui, app| {
         let Some(trigger) = app.selected.and_then(|s| slot_trigger(app.keymap.slot_text(s))) else { return };
         add_rule(app, trigger);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_shuttle_select(with_app!(|ui, app, index| {
+        app.selected_shuttle = Some(index as usize);
+        refresh(&ui, app, false);
+    }));
+
+    // Adds to the block shown on the AHK rules page; a combination starts with
+    // jog right as an example, to be edited there.
+    ui.on_shuttle_rule_add(with_app!(|ui, app, combo| {
+        let Some(part) = app.selected_shuttle.and_then(|i| shuttle_parts().get(i).cloned()) else { return };
+        let trigger = if combo { format!("{part}+{SHUTTLE_PREFIX}jogR") } else { part };
+        add_rule(app, trigger);
+        if let (Some(doc), Some(block)) = (&app.ahk, app.block()) {
+            ui.set_status(format!("「{}」にルールを追加しました。", doc.rules.block_label(block)).into());
+        }
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_shuttle_rule_open(with_app!(|ui, app, block, rule| {
+        app.select_block(block as usize);
+        app.selected_rule = Some(rule as usize);
         refresh(&ui, app, true);
     }));
 
