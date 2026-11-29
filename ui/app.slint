@@ -30,6 +30,25 @@ export struct BlockRow {
     app: bool,
 }
 
+// ShuttleXpress part (Shuttle page), in shuttle_parts() order
+export struct ShuttlePart {
+    // Trigger without shuttle:, e.g. b1, ringR3
+    name: string,
+    label: string,
+    // Rules with this part anywhere in trigger
+    count: int,
+}
+
+// Rule using the selected shuttle part, in any block
+export struct ShuttleRuleRow {
+    block: int,
+    rule: int,
+    block-label: string,
+    trigger: string,
+    action: string,
+    error: bool,
+}
+
 export struct CursorRow {
     signature: string,
     context: string,
@@ -377,6 +396,209 @@ component KnobRing inherits Rectangle {
     }
 }
 
+// ShuttleXpress button or ring position, with count of rules using it
+component ShuttleCap inherits Rectangle {
+    in property <ShuttlePart> part;
+    in property <string> text: root.part.name;
+    in property <bool> selected;
+    callback clicked;
+
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Palette.accent-background : Colors.cap-border;
+    background: touch.has-hover ? Colors.cap-hover : Colors.cap;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.text;
+        font-size: 11px;
+        font-weight: 600;
+        color: Colors.cap-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.part.count > 0: Rectangle {
+        x: parent.width - self.width + 4px;
+        y: -4px;
+        width: 16px;
+        height: 14px;
+        border-radius: 7px;
+        background: Colors.ahk;
+        Text {
+            text: root.part.count;
+            font-size: 9px;
+            font-weight: 700;
+            color: white;
+        }
+    }
+}
+
+// Shuttle ring positions L7 … 0 … R7 as annular sectors around (cx, cy),
+// angle 0 at top, clockwise. Clicks are mapped to a sector by angle and radius.
+component ShuttleRing inherits Rectangle {
+    in property <[ShuttlePart]> parts;
+    in property <int> selected: -1;
+    in property <length> cx;
+    in property <length> cy;
+    in property <length> r-in;
+    in property <length> r-out;
+    in property <angle> step: 16deg;
+    callback clicked(int);
+
+    // Part index (shuttle_parts() order) of ring position k (-7 … 7)
+    pure function part-index(k: int) -> int {
+        return k == 0 ? 9 : k > 0 ? 9 + k : 16 - k;
+    }
+    // Ring position k of part index (inverse of part-index)
+    pure function position-of(index: int) -> int {
+        return index == 9 ? 0 : index <= 16 ? index - 9 : 16 - index;
+    }
+    pure function radius-at(x: length, y: length) -> length {
+        return Math.sqrt((x - root.cx) / 1px * (x - root.cx) / 1px + (y - root.cy) / 1px * (y - root.cy) / 1px) * 1px;
+    }
+    // Ring position under point, from top clockwise
+    pure function position-at(x: length, y: length) -> int {
+        return Math.round(Math.atan2((x - root.cx) / 1px, (root.cy - y) / 1px) / root.step);
+    }
+    // Part index under point, -1 if none
+    pure function index-at(x: length, y: length) -> int {
+        if root.radius-at(x, y) < root.r-in || root.radius-at(x, y) > root.r-out || Math.abs(root.position-at(x, y)) > 7 {
+            return -1;
+        }
+        return root.part-index(root.position-at(x, y));
+    }
+    pure function sector(k: int, r-in: length, r-out: length) -> string {
+        return "M " + root.px(r-out, (k - 0.5) * root.step) + " " + root.py(r-out, (k - 0.5) * root.step)
+            + " A " + r-out / 1px + " " + r-out / 1px + " 0 0 1 " + root.px(r-out, (k + 0.5) * root.step) + " " + root.py(r-out, (k + 0.5) * root.step)
+            + " L " + root.px(r-in, (k + 0.5) * root.step) + " " + root.py(r-in, (k + 0.5) * root.step)
+            + " A " + r-in / 1px + " " + r-in / 1px + " 0 0 0 " + root.px(r-in, (k - 0.5) * root.step) + " " + root.py(r-in, (k - 0.5) * root.step)
+            + " Z";
+    }
+    // Point at radius r and angle a, in px of this element
+    pure function px(r: length, a: angle) -> float {
+        return (root.cx + r * Math.sin(a)) / 1px;
+    }
+    pure function py(r: length, a: angle) -> float {
+        return (root.cy - r * Math.cos(a)) / 1px;
+    }
+
+    property <int> hover: touch.has-hover ? root.index-at(touch.mouse-x, touch.mouse-y) : -1;
+
+    touch := TouchArea {
+        clicked => {
+            if root.index-at(self.mouse-x, self.mouse-y) >= 0 {
+                root.clicked(root.index-at(self.mouse-x, self.mouse-y));
+            }
+        }
+    }
+
+    for i in 15: Path {
+        property <int> index: root.part-index(i - 7);
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.sector(i - 7, root.r-in, root.r-out);
+        fill: root.hover == self.index ? Colors.cap-hover : Colors.cap;
+        stroke: Colors.cap-border;
+        stroke-width: 1px;
+    }
+    // Selected sector's border on top, so neighbors don't cover it
+    if root.selected >= 9: Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: root.sector(root.position-of(root.selected), root.r-in, root.r-out);
+        stroke: Palette.accent-background;
+        stroke-width: 2px;
+    }
+    for i in 15: Text {
+        property <int> k: i - 7;
+        property <angle> a: self.k * root.step;
+        property <length> r: (root.r-in + root.r-out) / 2;
+        x: root.cx + self.r * Math.sin(self.a) - 12px;
+        y: root.cy - self.r * Math.cos(self.a) - 8px;
+        width: 24px;
+        height: 16px;
+        text: self.k == 0 ? "0" : (self.k > 0 ? "R" : "L") + Math.abs(self.k);
+        font-size: 11px;
+        font-weight: 600;
+        color: Colors.cap-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Rule counts just outside the ring
+    for i in 15: Rectangle {
+        property <int> k: i - 7;
+        property <angle> a: self.k * root.step;
+        property <length> r: root.r-out + 9px;
+        property <int> count: root.parts.length > 23 ? root.parts[root.part-index(self.k)].count : 0;
+        visible: self.count > 0;
+        x: root.cx + self.r * Math.sin(self.a) - 7px;
+        y: root.cy - self.r * Math.cos(self.a) - 7px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Colors.ahk;
+        Text {
+            text: parent.count;
+            font-size: 9px;
+            font-weight: 700;
+            color: white;
+        }
+    }
+}
+
+// Half of the jog wheel: left (jogL) or right (jogR)
+component JogHalf inherits Rectangle {
+    in property <ShuttlePart> part;
+    in property <bool> right;
+    in property <bool> selected;
+    callback clicked;
+
+    border-top-left-radius: root.right ? 0 : self.height / 2;
+    border-bottom-left-radius: root.right ? 0 : self.height / 2;
+    border-top-right-radius: root.right ? self.height / 2 : 0;
+    border-bottom-right-radius: root.right ? self.height / 2 : 0;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Palette.accent-background : Colors.cap-border;
+    background: touch.has-hover ? Colors.cap-hover : Colors.cap;
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: root.right ? "▶" : "◀";
+            color: Colors.cap-text;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "ジョグ";
+            font-size: 10px;
+            color: Colors.cap-label;
+            horizontal-alignment: center;
+        }
+    }
+    if root.part.count > 0: Rectangle {
+        x: root.right ? 8px : parent.width - self.width - 8px;
+        y: 8px;
+        width: 16px;
+        height: 14px;
+        border-radius: 7px;
+        background: Colors.ahk;
+        Text {
+            text: root.part.count;
+            font-size: 9px;
+            font-weight: 700;
+            color: white;
+        }
+    }
+}
+
 component TableHeader inherits Rectangle {
     in property <[string]> titles;
     in property <[length]> widths;
@@ -527,6 +749,19 @@ export component AppWindow inherits Window {
     in property <int> selected-cursor: -1;
     in-out property <string> cursor-context;
 
+    // Shuttle page: parts in shuttle_parts() order (0-4 b1-b5, 5 jogL, 6 jogR,
+    // 7 ringL, 8 ringR, 9 ring0, 10-16 ringR1-7, 17-23 ringL1-7)
+    in property <[ShuttlePart]> shuttle-parts;
+    in property <int> shuttle-selected: -1;
+    in property <string> shuttle-trigger;
+    in property <string> shuttle-label;
+    // Selected part has a held state (button, ring position)
+    in property <bool> shuttle-held;
+    in property <[ShuttleRuleRow]> shuttle-rules;
+    in-out property <int> shuttle-slow-ms;
+    in-out property <int> shuttle-fast-ms;
+    in-out property <int> shuttle-key-delay-ms;
+
     callback new-file();
     callback open-file();
     callback save-file();
@@ -571,6 +806,11 @@ export component AppWindow inherits Window {
     callback cursor-select(int);
     callback cursor-edited();
     callback cursor-delete();
+    callback shuttle-select(int);
+    // true: combination starting with the part
+    callback shuttle-rule-add(bool);
+    // block index, rule index
+    callback shuttle-rule-open(int, int);
 
     property <length> cell: 76px;
     property <length> gap: 8px;
@@ -601,7 +841,8 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: "表示";
-            MenuItem { title: "キー割り当て"; activated => { root.tab = 0; } }
+            MenuItem { title: "Mini Keyboard"; activated => { root.tab = 0; } }
+            MenuItem { title: "Shuttle"; activated => { root.tab = 2; } }
             MenuItem { title: "AHK ルール"; activated => { root.tab = 1; } }
             MenuSeparator {}
             MenuItem { title: root.show-log ? "✓ ログ" : "   ログ"; activated => { root.show-log = !root.show-log; } }
@@ -657,6 +898,12 @@ export component AppWindow inherits Window {
                     ToolBtn { glyph: Icons.copy; hint: "選択したルールを複製"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
                     ToolBtn { glyph: Icons.delete; hint: "選択したルールを削除"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-delete(); } }
                 }
+                if root.tab == 2: HorizontalLayout {
+                    spacing: 0px;
+                    ToolBtn { glyph: Icons.open; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
+                    ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存（ShuttleBridge.ahk も書き出す）"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
+                    ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
+                }
             }
         }
 
@@ -666,7 +913,9 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 6px;
                 alignment: start;
-                TabItem { text: "キー割り当て" + (root.dirty ? " ●" : ""); active: root.tab == 0; clicked => { root.tab = 0; } }
+                // tab 番号はページの中身（0 ミニキーボード, 1 AHK ルール, 2 Shuttle）で、並び順とは別
+                TabItem { text: "Mini Keyboard" + (root.dirty ? " ●" : ""); active: root.tab == 0; clicked => { root.tab = 0; } }
+                TabItem { text: "Shuttle"; active: root.tab == 2; clicked => { root.tab = 2; } }
                 TabItem { text: "AHK ルール" + (root.ahk-dirty ? " ●" : ""); active: root.tab == 1; clicked => { root.tab = 1; } }
             }
             Rectangle {
@@ -923,6 +1172,225 @@ export component AppWindow inherits Window {
                                     enabled: root.ahk-path != "" && !root.busy;
                                     clicked => { root.rule-add-for-selected(); root.tab = 1; }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Shuttle page: ShuttleXpress parts and the rules using them
+            if root.tab == 2: HorizontalLayout {
+                width: pages.width;
+                height: pages.height;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: root.ahk-path == "" ? "ルールファイルが開かれていません（AHK > ルールファイルを開く…）"
+                            : "部品をクリックすると、それを使うルールを表示します。紫の数字はルールの数です。";
+                        color: Colors.muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            // Center of jog and ring
+                            property <length> cx: 220px;
+                            property <length> cy: 195px;
+                            background: Colors.board;
+                            border-radius: 12px;
+                            width: 440px;
+                            height: 350px;
+
+                            // Ring positions L7 … 0 … R7 around the jog
+                            ShuttleRing {
+                                width: parent.width;
+                                height: parent.height;
+                                cx: parent.cx;
+                                cy: parent.cy;
+                                r-in: 66px;
+                                r-out: 112px;
+                                parts: root.shuttle-parts;
+                                selected: root.shuttle-selected;
+                                clicked(index) => { root.shuttle-select(index); }
+                            }
+
+                            // Buttons b1-b5, left to right, outside the ring
+                            for i in 5: ShuttleCap {
+                                property <angle> a: (i - 2) * 30deg;
+                                width: 50px;
+                                height: 30px;
+                                border-radius: 6px;
+                                x: parent.cx + 152px * Math.sin(self.a) - 25px;
+                                y: parent.cy - 152px * Math.cos(self.a) - 15px;
+                                part: root.shuttle-parts[i];
+                                text: "B" + (i + 1);
+                                selected: root.shuttle-selected == i;
+                                clicked => { root.shuttle-select(i); }
+                            }
+
+                            JogHalf {
+                                x: parent.cx - 60px;
+                                y: parent.cy - 60px;
+                                width: 60px;
+                                height: 120px;
+                                part: root.shuttle-parts[5];
+                                selected: root.shuttle-selected == 5;
+                                clicked => { root.shuttle-select(5); }
+                            }
+                            JogHalf {
+                                x: parent.cx;
+                                y: parent.cy - 60px;
+                                width: 60px;
+                                height: 120px;
+                                right: true;
+                                part: root.shuttle-parts[6];
+                                selected: root.shuttle-selected == 6;
+                                clicked => { root.shuttle-select(6); }
+                            }
+
+                            // Ring repeats while turned
+                            ShuttleCap {
+                                x: 20px;
+                                y: parent.height - self.height - 16px;
+                                width: 110px;
+                                height: 32px;
+                                border-radius: 6px;
+                                part: root.shuttle-parts[7];
+                                text: "◀ リング（くり返し）";
+                                selected: root.shuttle-selected == 7;
+                                clicked => { root.shuttle-select(7); }
+                            }
+                            ShuttleCap {
+                                x: parent.width - self.width - 20px;
+                                y: parent.height - self.height - 16px;
+                                width: 110px;
+                                height: 32px;
+                                border-radius: 6px;
+                                part: root.shuttle-parts[8];
+                                text: "リング（くり返し） ▶";
+                                selected: root.shuttle-selected == 8;
+                                clicked => { root.shuttle-select(8); }
+                            }
+                        }
+                    }
+
+                    SectionHeader { text: "リング（knob_rules.ini の [Settings]）"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text { text: "くり返し 1 段目 ms"; vertical-alignment: center; }
+                        SpinBox {
+                            width: 100px;
+                            minimum: 1;
+                            maximum: 5000;
+                            step-size: 10;
+                            value <=> root.shuttle-slow-ms;
+                            enabled: root.ahk-path != "";
+                            edited(v) => { root.ahk-settings-edited(); }
+                        }
+                        Text { text: "7 段目 ms"; vertical-alignment: center; }
+                        SpinBox {
+                            width: 100px;
+                            minimum: 1;
+                            maximum: 5000;
+                            step-size: 10;
+                            value <=> root.shuttle-fast-ms;
+                            enabled: root.ahk-path != "";
+                            edited(v) => { root.ahk-settings-edited(); }
+                        }
+                        Text { text: "位置のキー間隔 ms"; vertical-alignment: center; }
+                        SpinBox {
+                            width: 100px;
+                            minimum: 0;
+                            maximum: 500;
+                            step-size: 5;
+                            value <=> root.shuttle-key-delay-ms;
+                            enabled: root.ahk-path != "";
+                            edited(v) => { root.ahk-settings-edited(); }
+                        }
+                    }
+                    Text {
+                        text: "くり返し: ringR / ringL を送る間隔（傾けるほど短く）。キー間隔: ringR1 などのルールで送るキーを 1 つずつ空ける（Resolve は L をまとめて送ると取りこぼす）。";
+                        color: Colors.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Inspector
+                Rectangle {
+                    width: 360px;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    background: Palette.alternate-background;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        Text {
+                            text: root.shuttle-selected < 0 ? "部品をクリックして選択" : root.shuttle-label;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        if root.shuttle-selected >= 0: Text {
+                            text: root.shuttle-trigger;
+                            color: Colors.muted;
+                        }
+                        if root.shuttle-selected >= 0: Text {
+                            text: root.shuttle-held
+                                ? "押している間があるので、組み合わせの前半（" + root.shuttle-trigger + "+shuttle:jogR など）や hold に使えます。"
+                                : "離す合図がないので、単独か組み合わせの後半にだけ使えます。";
+                            color: Colors.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.shuttle-selected >= 10: Text {
+                            text: "ボタンを押している間は、ボタンとの組み合わせのルールだけを実行します。";
+                            color: Colors.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.shuttle-selected >= 0: HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            FlatButton {
+                                text: "ルールを追加";
+                                glyph: Icons.add;
+                                enabled: root.ahk-path != "" && !root.busy;
+                                clicked => { root.shuttle-rule-add(false); root.tab = 1; }
+                            }
+                            if root.shuttle-held: FlatButton {
+                                text: "組み合わせを追加";
+                                glyph: Icons.add;
+                                enabled: root.ahk-path != "" && !root.busy;
+                                clicked => { root.shuttle-rule-add(true); root.tab = 1; }
+                            }
+                        }
+                        if root.shuttle-selected >= 0: Text {
+                            text: "AHK ルールのページで表示中のブロックに追加します。";
+                            color: Colors.muted;
+                            font-size: 11px;
+                        }
+
+                        if root.shuttle-selected >= 0: SectionHeader { text: "このトリガーを使うルール（クリックで AHK ルールへ）"; }
+                        if root.shuttle-selected >= 0: VerticalLayout {
+                            TableHeader { titles: ["ブロック", "トリガー", "動作"]; widths: [64px, 140px, 110px]; }
+                            if root.shuttle-rules.length == 0: Text {
+                                text: "なし";
+                                color: Colors.muted;
+                                height: 24px;
+                                vertical-alignment: center;
+                            }
+                            for row in root.shuttle-rules: TableRow {
+                                cells: [row.block-label, row.trigger, row.action];
+                                widths: [64px, 140px, 110px];
+                                invalid: row.error;
+                                clicked => { root.shuttle-rule-open(row.block, row.rule); root.tab = 1; }
                             }
                         }
                     }
