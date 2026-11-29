@@ -1133,10 +1133,17 @@ export component AppWindow inherits Window {
                             rule-table := VerticalLayout {
                                 // # とコンテキストは固定、残りをトリガー・割り当て元・動作で分ける
                                 // （shuttle:b1+shuttle:ringR のような長いトリガーも入るように）。
-                                // 自分の幅から決めるとレイアウトが循環するので、ページ幅から右のパネル・余白・列間を引く
-                                property <length> rest: max(300px, pages.width - 360px - 2 * 10px - 24px - 80px - 6px - 4 * 6px - 20px);
+                                // 自分の幅から決めるとレイアウトが循環するので、ページ幅から右のパネル・余白・
+                                // 左の評価順（210px と間隔 8px）・列間を引く
+                                property <length> rest: max(240px, pages.width - 360px - 2 * 10px - 218px - 24px - 80px - 6px - 4 * 6px - 20px);
                                 property <[length]> widths: [24px, self.rest * 0.35, self.rest * 0.25, 80px, self.rest * 0.4];
-                                TableHeader { titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"]; widths: rule-table.widths; }
+                                // 列の幅で右のパネルを押し出さない（狭いときは切る）
+                                TableHeader {
+                                    titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"];
+                                    widths: rule-table.widths;
+                                    min-width: 0px;
+                                    clip: true;
+                                }
                                 Rectangle {
                                     vertical-stretch: 1;
                                     min-height: 120px;
