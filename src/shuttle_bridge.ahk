@@ -1,5 +1,3 @@
-#Requires AutoHotkey v2
-
 ; Contour ShuttleXpress（VID 0B33 / PID 0020）の操作を、knob_rules.ini のトリガーとして実行する。
 ; Raw Input で直接読むので、純正ソフト（Contour Multimedia Controller）は入れない。
 ;
@@ -20,6 +18,7 @@
 ; ボタンを押している間は、リングの位置（ringR1〜7, ringL1〜7）はボタンとの組み合わせのルールにだけ使う
 ; （ボタン＋リングでトリム、リングだけで再生、のように分けられる）。ring0 は止めるのに使うので常に送る。
 ;
+; トリガー名（SHUTTLE_BUTTONS など）は、knob-studio がこのファイルを書き出すときに先頭に書く。
 ; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / HELD / VIRTUAL_DOWN /
 ; HandleTrigger / HandleTriggerUp を使う。
 ;
@@ -122,7 +121,7 @@ ProcessShuttleReports()
         ; 押したボタンを先に（hold で押す修飾を付けてからジョグを送る）
         Loop 5
             if (changed & buttons) >> (A_Index - 1) & 1
-                ShuttleDown("shuttle:b" A_Index)
+                ShuttleDown(SHUTTLE_BUTTONS[A_Index])
 
         if gone
             shuttleJog := -1
@@ -133,7 +132,7 @@ ProcessShuttleReports()
                 ; カウンターは 255 と 0 の間で一周する
                 d := Mod(jog - shuttleJog + 384, 256) - 128
                 Loop Abs(d)
-                    ShuttleTap(d > 0 ? "shuttle:jogR" : "shuttle:jogL")
+                    ShuttleTap(d > 0 ? SHUTTLE_JOG_R : SHUTTLE_JOG_L)
             }
             shuttleJog := jog
         }
@@ -143,7 +142,7 @@ ProcessShuttleReports()
 
         Loop 5
             if (changed & shuttleButtons) >> (A_Index - 1) & 1
-                ShuttleUp("shuttle:b" A_Index)
+                ShuttleUp(SHUTTLE_BUTTONS[A_Index])
         shuttleButtons := buttons
     }
 }
@@ -160,7 +159,7 @@ ShuttleRingChanged(ring, gone)
     {
         SetTimer(RepeatShuttleRing, 0)
         if !gone
-            ShuttleTap("shuttle:ring0")
+            ShuttleTap(SHUTTLE_RING_0)
         return
     }
     position := RingPosition(ring)
@@ -177,7 +176,7 @@ ShuttleRingChanged(ring, gone)
     SetTimer(RepeatShuttleRing, RingInterval(Abs(ring)))
 }
 
-RingPosition(ring) => "shuttle:ring" (ring > 0 ? "R" : "L") Abs(ring)
+RingPosition(ring) => (ring > 0 ? SHUTTLE_RING_R_POSITIONS : SHUTTLE_RING_L_POSITIONS)[Abs(ring)]
 
 ; 1 段目 SHUTTLE_SLOW_MS から 7 段目 SHUTTLE_FAST_MS まで等比で短くする
 RingInterval(step) => Round(SHUTTLE_SLOW_MS * (SHUTTLE_FAST_MS / SHUTTLE_SLOW_MS) ** ((step - 1) / 6))
@@ -185,7 +184,7 @@ RingInterval(step) => Round(SHUTTLE_SLOW_MS * (SHUTTLE_FAST_MS / SHUTTLE_SLOW_MS
 RepeatShuttleRing()
 {
     if shuttleRing != 0
-        ShuttleTap(shuttleRing > 0 ? "shuttle:ringR" : "shuttle:ringL")
+        ShuttleTap(shuttleRing > 0 ? SHUTTLE_RING_R : SHUTTLE_RING_L)
 }
 
 RingMovesOn()
@@ -198,8 +197,8 @@ RingMovesOn()
 
 ShuttleButtonDown()
 {
-    Loop 5
-        if VIRTUAL_DOWN.Has("shuttle:b" A_Index)
+    for button in SHUTTLE_BUTTONS
+        if VIRTUAL_DOWN.Has(button)
             return true
     return false
 }

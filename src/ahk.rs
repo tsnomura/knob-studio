@@ -126,7 +126,13 @@ pub fn is_http_name(name: &str) -> bool {
 }
 
 /// Contour ShuttleXpress, read by `ShuttleBridge.ahk`: `shuttle:<name>`.
+/// The names here are the only definition: `shuttle_bridge` writes them
+/// into the AHK script.
 pub const SHUTTLE_PREFIX: &str = "shuttle:";
+/// Buttons `b1`..`b5`, left to right.
+const SHUTTLE_BUTTONS: u8 = 5;
+/// Ring positions `ringR1`..`ringR7` and `ringL1`..`ringL7`.
+const SHUTTLE_RING_STEPS: u8 = 7;
 
 /// Shuttle triggers offered in the trigger list. Ring positions
 /// (`ringR1`..`ringR7`, `ringL1`..`ringL7`) can be typed.
@@ -139,13 +145,52 @@ pub const SHUTTLE_TRIGGERS: [&str; 10] = [
 /// buttons and ring positions do, jog clicks, ring repeats and ring0 don't.
 /// None if there is no such trigger.
 fn shuttle_held(name: &str) -> Option<bool> {
-    let position = |s: &str| matches!(s.as_bytes(), [b'1'..=b'7']);
+    let numbered = |n: &str, max: u8| n.len() == 1 && n.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n));
     match name {
         "jogR" | "jogL" | "ringR" | "ringL" | "ring0" => Some(false),
-        _ if name.strip_prefix('b').is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'5'])) => Some(true),
-        _ if name.strip_prefix("ringR").or_else(|| name.strip_prefix("ringL")).is_some_and(position) => Some(true),
+        _ if name.strip_prefix('b').is_some_and(|n| numbered(n, SHUTTLE_BUTTONS)) => Some(true),
+        _ if name.strip_prefix("ringR").or_else(|| name.strip_prefix("ringL")).is_some_and(|n| numbered(n, SHUTTLE_RING_STEPS)) => Some(true),
         _ => None,
     }
+}
+
+/// `ShuttleBridge.ahk`: the trigger names above, then `shuttle_bridge.ahk`.
+pub fn shuttle_bridge() -> String {
+    let name = |n: &str| format!("\"{SHUTTLE_PREFIX}{n}\"");
+    let list = |names: Vec<String>| format!("[{}]", names.join(", "));
+    let numbered = |prefix: &str, max: u8| list((1..=max).map(|i| name(&format!("{prefix}{i}"))).collect());
+    let mut out = String::from(
+        "#Requires AutoHotkey v2\n\
+         \n\
+         ; knob-studio が knob_rules.ini を保存するときに書き出す。ここを直しても上書きされるので、\n\
+         ; knob-studio の src/shuttle_bridge.ahk（処理）と src/ahk.rs（トリガー名）を直す。\n\
+         \n",
+    );
+    for (var, value) in [
+        ("SHUTTLE_BUTTONS", numbered("b", SHUTTLE_BUTTONS)),
+        ("SHUTTLE_JOG_R", name("jogR")),
+        ("SHUTTLE_JOG_L", name("jogL")),
+        ("SHUTTLE_RING_R", name("ringR")),
+        ("SHUTTLE_RING_L", name("ringL")),
+        ("SHUTTLE_RING_0", name("ring0")),
+        ("SHUTTLE_RING_R_POSITIONS", numbered("ringR", SHUTTLE_RING_STEPS)),
+        ("SHUTTLE_RING_L_POSITIONS", numbered("ringL", SHUTTLE_RING_STEPS)),
+    ] {
+        out.push_str(&format!("global {var} := {value}\n"));
+    }
+    out.push('\n');
+    out.push_str(&include_str!("shuttle_bridge.ahk").replace("\r\n", "\n"));
+    out
+}
+
+/// Writes `ShuttleBridge.ahk` next to rules file, unless it is up to date.
+pub fn write_shuttle_bridge(rules_path: &Path) -> Result<()> {
+    let path = rules_path.with_file_name("ShuttleBridge.ahk");
+    let text = shuttle_bridge().replace('\n', "\r\n");
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    std::fs::write(&path, text).with_context(|| format!("{} に書けません", path.display()))
 }
 
 /// Where shuttle trigger comes from, e.g. "Shuttle ジョグ右".
@@ -799,6 +844,25 @@ code=Code.exe
         assert_eq!(shuttle_label("shuttle:ringL").as_deref(), Some("Shuttle リング左（くり返し）"));
         assert_eq!(shuttle_label("shuttle:x"), None);
         assert_eq!(shuttle_label("F13"), None);
+    }
+
+    #[test]
+    fn shuttle_bridge_names() {
+        let bridge = shuttle_bridge();
+        let header = &bridge[..bridge.find("; Contour ShuttleXpress").unwrap()];
+        // Every name the script fires is a valid trigger, and the trigger list matches.
+        let names: Vec<&str> = header.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names.len(), 5 + 5 + 14);
+        assert!(names.iter().all(|n| shuttle_label(n).is_some()), "{names:?}");
+        assert!(SHUTTLE_TRIGGERS.iter().all(|t| names.contains(t)));
+        assert!(header.contains("global SHUTTLE_RING_L_POSITIONS := [\"shuttle:ringL1\","));
+        // The script uses only names from the header.
+        let body = include_str!("shuttle_bridge.ahk");
+        assert!(!body.contains("\"shuttle:"));
+        for var in ["SHUTTLE_BUTTONS", "SHUTTLE_JOG_R", "SHUTTLE_JOG_L", "SHUTTLE_RING_R", "SHUTTLE_RING_L", "SHUTTLE_RING_0",
+                    "SHUTTLE_RING_R_POSITIONS", "SHUTTLE_RING_L_POSITIONS"] {
+            assert!(header.contains(&format!("global {var} :=")) && body.contains(var), "{var}");
+        }
     }
 
     #[test]
