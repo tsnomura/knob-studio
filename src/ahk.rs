@@ -272,6 +272,9 @@ pub struct AhkRules {
     /// Interval of `shuttle:ringR`/`ringL` repeats at ring position 1 and 7.
     pub shuttle_slow_ms: u32,
     pub shuttle_fast_ms: u32,
+    /// Delay between keys sent by ring position rules (Resolve drops `l`s
+    /// sent at once).
+    pub shuttle_key_delay_ms: u32,
     /// AHK writes knob_debug.log.
     pub debug: bool,
     /// `ahk-http` listens on this port of all interfaces.
@@ -301,6 +304,7 @@ impl Default for AhkRules {
             block_mouse: true,
             shuttle_slow_ms: 400,
             shuttle_fast_ms: 30,
+            shuttle_key_delay_ms: 40,
             debug: false,
             http_port: 8765,
             http_token: String::new(),
@@ -374,6 +378,7 @@ impl AhkRules {
                     "blockmouse" => rules.block_mouse = value == "1",
                     "shuttleslowms" => rules.shuttle_slow_ms = value.parse().unwrap_or(rules.shuttle_slow_ms),
                     "shuttlefastms" => rules.shuttle_fast_ms = value.parse().unwrap_or(rules.shuttle_fast_ms),
+                    "shuttlekeydelayms" => rules.shuttle_key_delay_ms = value.parse().unwrap_or(rules.shuttle_key_delay_ms),
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
@@ -501,7 +506,9 @@ impl AhkRules {
             self.hold_ms, self.release_ms, self.accel_gap_ms, self.accel_ramp_steps, self.block_mouse as u8, self.debug as u8,
         ));
         out.push_str("; ShuttleXpress のリングを傾けている間の shuttle:ringR / ringL の間隔（1 段目 / 7 段目）\n");
-        out.push_str(&format!("ShuttleSlowMs={}\nShuttleFastMs={}\n\n", self.shuttle_slow_ms, self.shuttle_fast_ms));
+        out.push_str(&format!("ShuttleSlowMs={}\nShuttleFastMs={}\n", self.shuttle_slow_ms, self.shuttle_fast_ms));
+        out.push_str("; リングの位置（shuttle:ringR1 など）のルールで送るキーの間隔\n");
+        out.push_str(&format!("ShuttleKeyDelayMs={}\n\n", self.shuttle_key_delay_ms));
         out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
         out.push_str("; MdnsName: Android 用に <名前>.local を Bonjour（dns-sd）で知らせる。空なら知らせない。\n");
         out.push_str(&format!(
@@ -621,6 +628,7 @@ HoldMs=400
 ReleaseMs=90
 AccelRampSteps=20
 ShuttleSlowMs=300
+ShuttleKeyDelayMs=25
 Debug=1
 
 [Http]
@@ -646,7 +654,7 @@ MdnsName=hoso-ahk
         assert!(rules.block_mouse, "missing BlockMouse means on, as in ResolveKnob.ahk");
         assert!(!AhkRules::parse("[Settings]\nBlockMouse=0\n").block_mouse);
         assert_eq!((rules.accel_gap_ms, rules.accel_ramp_steps), (800, 20));
-        assert_eq!((rules.shuttle_slow_ms, rules.shuttle_fast_ms), (300, 30));
+        assert_eq!((rules.shuttle_slow_ms, rules.shuttle_fast_ms, rules.shuttle_key_delay_ms), (300, 30, 25));
         assert_eq!(rules.cursors, [("14,8_28x15-E5642BBB_28x15-394E865A".to_string(), "scrub".to_string())]);
         assert_eq!(rules.rules[1], Rule { trigger: "Media_Prev".into(), context: "*".into(), action: "send {Up}".into() });
         assert_eq!((rules.http_port, rules.http_token.as_str()), (9000, "abc123"));

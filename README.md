@@ -150,6 +150,11 @@ Buttons and ring positions can start a combination
 (`shuttle:b1+shuttle:jogR`, `shuttle:b2+F18`). Jog, `ringR`/`ringL` and
 `ring0` have no release, so they cannot use `hold` or start a combination.
 If both `ringR` and `ringR3` have rules, both fire.
+While a button is held, ring positions fire only combination rules
+(`shuttle:b1+shuttle:ringR3`), so the ring alone can drive playback and the
+ring with a button can trim. Keys sent by ring position rules are paced
+`[Settings] ShuttleKeyDelayMs` apart (default 40; DaVinci Resolve drops
+`l`s sent at once), and positions passed while turning are skipped.
 
 Setup: uninstall Contour's own software (it reads the same device), copy
 `extras/ahk/ShuttleBridge.ahk` next to `ResolveKnob.ahk` and include it after

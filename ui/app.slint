@@ -574,7 +574,6 @@ export component AppWindow inherits Window {
 
     property <length> cell: 76px;
     property <length> gap: 8px;
-    property <[length]> rule-widths: [24px, 110px, 120px, 80px, 160px];
     property <[length]> cursor-widths: [300px, 100px];
 
     MenuBar {
@@ -1131,8 +1130,13 @@ export component AppWindow inherits Window {
                                 FlatButton { glyph: Icons.up; enabled: root.selected-rule > 0; clicked => { root.rule-move(-1); } }
                                 FlatButton { glyph: Icons.down; enabled: root.selected-rule >= 0 && root.selected-rule < root.rules.length - 1; clicked => { root.rule-move(1); } }
                             }
-                            VerticalLayout {
-                                TableHeader { titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"]; widths: root.rule-widths; }
+                            rule-table := VerticalLayout {
+                                // # とコンテキストは固定、残りをトリガー・割り当て元・動作で分ける
+                                // （shuttle:b1+shuttle:ringR のような長いトリガーも入るように）。
+                                // 自分の幅から決めるとレイアウトが循環するので、ページ幅から右のパネル・余白・列間を引く
+                                property <length> rest: max(300px, pages.width - 360px - 2 * 10px - 24px - 80px - 6px - 4 * 6px - 20px);
+                                property <[length]> widths: [24px, self.rest * 0.35, self.rest * 0.25, 80px, self.rest * 0.4];
+                                TableHeader { titles: ["#", "トリガー", "割り当て元", "コンテキスト", "動作"]; widths: rule-table.widths; }
                                 Rectangle {
                                     vertical-stretch: 1;
                                     min-height: 120px;
@@ -1143,7 +1147,7 @@ export component AppWindow inherits Window {
                                             alignment: start;
                                             for rule[i] in root.rules: TableRow {
                                                 cells: [i + 1, rule.trigger, rule.source, rule.context, rule.action];
-                                                widths: root.rule-widths;
+                                                widths: rule-table.widths;
                                                 selected: i == root.selected-rule;
                                                 invalid: rule.error != "";
                                                 clicked => { root.rule-select(i); }
