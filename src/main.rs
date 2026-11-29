@@ -92,6 +92,8 @@ impl AhkDoc {
                 }
             }
         }
+        // AHK は knob_rules.ini が変わると再読み込みするので、先に書く
+        ahk::write_shuttle_bridge(&self.path)?;
         self.rules.save(&self.path)?;
         self.saved_http_port = http_port_of(&self.rules);
         self.mtime = ahk::modified_time(&self.path);

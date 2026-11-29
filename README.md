@@ -135,8 +135,11 @@ too, so messages are not blocked by UIPI.
 
 ## Contour ShuttleXpress
 
-`extras/ahk/ShuttleBridge.ahk` reads a ShuttleXpress (VID 0B33 / PID 0020)
-with Raw Input and fires rules with these triggers:
+`ShuttleBridge.ahk` reads a ShuttleXpress (VID 0B33 / PID 0020) with Raw
+Input and fires rules with these triggers. knob-studio writes it next to
+`knob_rules.ini` whenever it saves the rules: the trigger names from
+`src/ahk.rs`, then `src/shuttle_bridge.ahk`. Edit those, not the written
+file.
 
 | Trigger | When |
 |---|---|
@@ -156,9 +159,9 @@ ring with a button can trim. Keys sent by ring position rules are paced
 `[Settings] ShuttleKeyDelayMs` apart (default 40; DaVinci Resolve drops
 `l`s sent at once), and positions passed while turning are skipped.
 
-Setup: uninstall Contour's own software (it reads the same device), copy
-`extras/ahk/ShuttleBridge.ahk` next to `ResolveKnob.ahk` and include it after
-it. `ResolveKnob.ahk` must not register triggers containing `:` as hotkeys
+Setup: uninstall Contour's own software (it reads the same device), save the
+rules once in knob-studio and include `ShuttleBridge.ahk` after
+`ResolveKnob.ahk` (`#Include *i` skips it until it is written). `ResolveKnob.ahk` must not register triggers containing `:` as hotkeys
 nor pass them through, and must check `VIRTUAL_DOWN` for such prefixes of a
 combination (done in `tsnomura/ahk`).
 
