@@ -17,6 +17,8 @@
 ;
 ; jog / ringR / ringL / ring0 には離す合図がないので、hold は押してすぐ離すだけになる。
 ; ringR と ringR3 のように両方にルールがあれば、両方とも実行する。
+; ボタンを押している間は、リングの位置（ringR1〜7, ringL1〜7）はボタンとの組み合わせのルールにだけ使う
+; （ボタン＋リングでトリム、リングだけで再生、のように分けられる）。ring0 は止めるのに使うので常に送る。
 ;
 ; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / HELD / VIRTUAL_DOWN /
 ; HandleTrigger / HandleTriggerUp を使う。
@@ -27,6 +29,8 @@
 
 global SHUTTLE_SLOW_MS := Integer(IniRead(RULES_FILE, "Settings", "ShuttleSlowMs", 400))
 global SHUTTLE_FAST_MS := Integer(IniRead(RULES_FILE, "Settings", "ShuttleFastMs", 30))
+; リングの位置のルールで送るキーの間隔
+global SHUTTLE_KEY_DELAY_MS := Integer(IniRead(RULES_FILE, "Settings", "ShuttleKeyDelayMs", 40))
 
 global shuttleGui := Gui(, "shuttle bridge")
 ; hDevice → ShuttleXpress かどうか
@@ -159,7 +163,14 @@ ShuttleRingChanged(ring, gone)
             ShuttleTap("shuttle:ring0")
         return
     }
-    ShuttleDown(RingPosition(ring))
+    position := RingPosition(ring)
+    ; 回している途中の位置は飛ばす（後ろにもう次の位置が届いている）
+    fire := !RingMovesOn() && (!ShuttleButtonDown() || HasComboRule(position))
+    ; Resolve は L を一度に何回も送ると取りこぼすので、1 キーずつ間を空ける
+    SendMode("Event")
+    SetKeyDelay(SHUTTLE_KEY_DELAY_MS, 10)
+    ShuttleDown(position, fire)
+    SendMode("Input")
     ; 中央から出たときと向きが変わったときはすぐ 1 回。以後は位置に応じた間隔でくり返す
     if old = 0 || (old > 0) != (ring > 0)
         RepeatShuttleRing()
@@ -177,10 +188,37 @@ RepeatShuttleRing()
         ShuttleTap(shuttleRing > 0 ? "shuttle:ringR" : "shuttle:ringL")
 }
 
-ShuttleDown(trigger)
+RingMovesOn()
+{
+    for report in shuttleReports
+        if report[1] != shuttleRing
+            return true
+    return false
+}
+
+ShuttleButtonDown()
+{
+    Loop 5
+        if VIRTUAL_DOWN.Has("shuttle:b" A_Index)
+            return true
+    return false
+}
+
+; 今押しているものとの組み合わせで trigger のルールがあるか
+HasComboRule(trigger)
+{
+    for rule in RULES
+        if rule.key = trigger && rule.prefixes.Length && PrefixesDown(rule.prefixes)
+            return true
+    return false
+}
+
+; fire が false なら、押している状態だけ記録する（組み合わせの前半には使える）
+ShuttleDown(trigger, fire := true)
 {
     VIRTUAL_DOWN[trigger] := true
-    HandleTrigger(trigger)
+    if fire
+        HandleTrigger(trigger)
 }
 
 ShuttleUp(trigger)
