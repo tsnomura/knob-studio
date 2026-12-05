@@ -110,6 +110,7 @@ impl Rule {
             None => Some("動作は scrub / send / hold / run のどれかです".into()),
             Some((ActionKind::Scrub, arg)) if !is_scrub_arg(arg) => Some("scrub には移動量（整数）を指定します。速度で加速するなら 5 x4 のように最大倍率を付けます".into()),
             Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
+            Some((ActionKind::Send, arg)) if send_accel(arg).is_some_and(|n| n < 1.0) => Some("x の後の最大倍率は 1 以上です（例: send {Right} x4）".into()),
             Some((ActionKind::Send, arg)) if has_modifier_word(arg) => Some(match send_keys_suggestion(arg) {
                 Some(keys) => format!("{arg} は文字として入力されます。キーを押すなら send {keys}（^ Ctrl, ! Alt, + Shift, # Win）"),
                 None => "Ctrl+ / Alt+ などは文字として入力されます。修飾キーは ^ Ctrl, ! Alt, + Shift, # Win で書きます（例: send !z）".into(),
@@ -294,6 +295,16 @@ pub fn normalize_mdns_name(name: &str) -> String {
 }
 
 /// `<px>` or `<px> x<max factor>`, e.g. `5` or `-5 x4`.
+/// Maximum factor of `send <keys> x<n>` (keys repeated up to n times while
+/// turning on, as scrub), if the argument ends with one.
+pub fn send_accel(arg: &str) -> Option<f64> {
+    let (keys, last) = arg.trim_end().rsplit_once(char::is_whitespace)?;
+    if keys.trim().is_empty() {
+        return None;
+    }
+    last.strip_prefix(['x', 'X'])?.parse::<f64>().ok()
+}
+
 fn is_scrub_arg(arg: &str) -> bool {
     let mut parts = arg.split_whitespace();
     let px_ok = parts.next().is_some_and(|px| px.parse::<i32>().is_ok());
@@ -806,6 +817,11 @@ code=Code.exe
         assert!(rule("scrub 5 x0.5").error().is_some());
         assert!(rule("scrub 5 x4 y").error().is_some());
         assert_eq!(rule("send ^{Down}").error(), None);
+        assert_eq!(rule("send {Right} x4").error(), None);
+        assert!(rule("send {Right} x0.5").error().is_some());
+        assert_eq!(send_accel("{Right} x2.5"), Some(2.5));
+        assert_eq!(send_accel("{Right}"), None);
+        assert_eq!(send_accel("x4"), None);
         assert_eq!(rule("hold Ctrl").error(), None);
         assert!(rule("hold").error().is_some());
         assert!(rule("hold {Ctrl}").error().is_some());

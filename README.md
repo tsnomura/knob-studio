@@ -69,6 +69,9 @@ Actions: `scrub <px>` drags the mouse, `send <keys>` sends keys (AHK `Send`),
 `hold <key>` holds a key while the trigger is held, and `run <command line>`
 starts a program hidden without waiting (relative paths from the rules
 file's folder), for example a DaVinci Resolve script with `fuscript.exe`.
+`scrub <px> x<n>` and `send <keys> x<n>` accelerate: while input in the same
+direction goes on, the distance grows (or the keys repeat) up to n times
+(`[Settings] AccelGapMs`, `AccelRampSteps`).
 
 ## HTTP actions (ahk-http)
 
