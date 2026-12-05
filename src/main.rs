@@ -2,6 +2,9 @@
 
 mod ahk;
 mod keymap;
+// The page itself is served by ahk-http.
+#[allow(dead_code)]
+mod panel;
 mod runtime;
 mod settings;
 
@@ -24,7 +27,7 @@ use slint::{CloseRequestResponse, ModelRc, SharedString, Timer, TimerMode, VecMo
 use strum::IntoEnumIterator as _;
 
 use crate::ahk::{
-    ActionKind, AhkRules, AppRules, Block, Rule, SHUTTLE_PREFIX, SHUTTLE_TRIGGERS, shuttle_has_held, shuttle_label,
+    ActionKind, AhkRules, AppRules, Block, HTTP_PREFIX, Rule, SHUTTLE_PREFIX, SHUTTLE_TRIGGERS, shuttle_has_held, shuttle_label,
     shuttle_parts, trigger_of,
 };
 use crate::keymap::{KNOB_ACTIONS, Keymap, SlotRef, macro_text, parse_slot};
@@ -177,6 +180,9 @@ impl App {
         if let Some(label) = shuttle_label(key) {
             return label;
         }
+        if let Some(name) = key.strip_prefix(HTTP_PREFIX) {
+            return panel::label(name).unwrap_or_else(|| "HTTP".into());
+        }
         let many_layers = self.keymap.layers.len() > 1;
         self.keymap.layers.iter().enumerate()
             .flat_map(|(l, layer)| layer.slots().filter_map(move |(slot, text)| {
@@ -190,9 +196,6 @@ impl App {
 
     /// Like `key_sources`, for each key of combination: "ボタン 3 + ノブ1 右回し".
     fn rule_sources(&self, rule: &Rule) -> String {
-        if rule.http_name().is_some() {
-            return "HTTP".into();
-        }
         let sources: Vec<String> = rule.trigger_keys().into_iter().map(|key| self.key_sources(key)).collect();
         if sources.iter().any(String::is_empty) {
             return String::new();
@@ -215,6 +218,17 @@ impl App {
             .collect()
     }
 
+}
+
+/// `http://<host>:<port>` of ahk-http. The host is the mDNS name, which phones
+/// resolve even when the IP address changes. Android needs the Bonjour alias;
+/// Windows answers <pc>.local only to PCs and iOS.
+fn http_base(rules: &AhkRules) -> String {
+    let host = match rules.mdns_name.trim() {
+        "" => std::env::var("COMPUTERNAME").map_or_else(|_| "<pc>.local".into(), |n| format!("{}.local", n.to_lowercase())),
+        alias => format!("{alias}.local"),
+    };
+    format!("http://{host}:{}", rules.http_port)
 }
 
 fn slot_trigger(text: &str) -> Option<String> {
@@ -372,22 +386,24 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     ui.set_rule_error(rule.and_then(Rule::error).unwrap_or_default().into());
     let http_url = match (rule.and_then(Rule::http_name), doc) {
         (Some(name), Some(doc)) => {
-            // mDNS name, which phones resolve even when the IP address changes.
-            // Android needs the Bonjour alias; Windows answers <pc>.local only to PCs and iOS.
-            let host = match doc.rules.mdns_name.trim() {
-                "" => std::env::var("COMPUTERNAME").map_or_else(|_| "<pc>.local".into(), |n| format!("{}.local", n.to_lowercase())),
-                alias => format!("{alias}.local"),
-            };
-            format!("POST http://{host}:{}/action/{name}", doc.rules.http_port)
+            format!("POST {}/action/{name}（押す・離すは …/{name}/down と …/{name}/up）", http_base(&doc.rules))
         }
         _ => String::new(),
     };
     ui.set_rule_http_url(http_url.into());
+    let panel_url = match doc {
+        Some(doc) if !doc.rules.http_token.trim().is_empty() => {
+            format!("{}/panel?token={}", http_base(&doc.rules), doc.rules.http_token.trim())
+        }
+        _ => String::new(),
+    };
+    ui.set_panel_url(panel_url.into());
 
     let mut triggers: Vec<String> = app.keymap.layers.iter()
         .flat_map(|layer| layer.slots().filter_map(|(_, text)| slot_trigger(text)).collect::<Vec<_>>())
         .chain(doc.into_iter().flat_map(|d| d.rules.all_rules().map(|r| r.trigger.clone())))
         .chain(SHUTTLE_TRIGGERS.map(String::from))
+        .chain(panel::names().map(|name| format!("{HTTP_PREFIX}{name}")))
         .filter(|t| !t.is_empty())
         .collect();
     triggers.sort();
