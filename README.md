@@ -65,6 +65,11 @@ the rule inspector moves a rule to another block. Files without `[Apps]` and
 `[Default]` work as before, except that a key no rule matches used to be
 swallowed.
 
+Actions: `scrub <px>` drags the mouse, `send <keys>` sends keys (AHK `Send`),
+`hold <key>` holds a key while the trigger is held, and `run <command line>`
+starts a program hidden without waiting (relative paths from the rules
+file's folder), for example a DaVinci Resolve script with `fuscript.exe`.
+
 ## HTTP actions (ahk-http)
 
 Rules with trigger `http:<name>` can be fired from the LAN (phone, other PC):
