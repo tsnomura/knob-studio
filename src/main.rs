@@ -2,7 +2,7 @@
 
 mod ahk;
 mod keymap;
-// The page itself is served by ahk-http.
+// The page itself (html) is served by ahk-http.
 #[allow(dead_code)]
 mod panel;
 mod runtime;
@@ -125,6 +125,8 @@ struct App {
     selected_cursor: Option<usize>,
     /// Part on the Shuttle page, index into `shuttle_parts()`.
     selected_shuttle: Option<usize>,
+    /// Key or second function on the Panel page, index into `panel::names()`.
+    selected_panel: Option<usize>,
     settings: Settings,
     /// AutoHotkey script and ahk-http, updated by background thread.
     runtime: runtime::Status,
@@ -437,11 +439,73 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     ui.set_shuttle_trigger(selected.cloned().unwrap_or_default().into());
     ui.set_shuttle_label(selected.map(|t| label(t)).unwrap_or_default().into());
     ui.set_shuttle_held(selected.is_some_and(|t| shuttle_has_held(t)));
-    let shuttle_rules: Vec<ShuttleRuleRow> = match (selected, doc) {
+    ui.set_shuttle_rules(part_rules(app, selected.map(String::as_str)));
+
+    // Panel page
+    let names: Vec<&str> = panel::names().collect();
+    let index_of = |name: &str| names.iter().position(|n| *n == name).map_or(-1, |i| i as i32);
+    let count_of = |name: &str| app.rules_using(&format!("{HTTP_PREFIX}{name}")).len() as i32;
+    let (blocks, placed) = panel::layout(PANEL_UNIT, PANEL_GAP);
+    let (mut width, mut height) = (0f32, 0f32);
+    let blocks: Vec<PanelBlock> = blocks.into_iter().map(|[x, y, w, h]| {
+        width = width.max(x + w);
+        height = height.max(y + h);
+        PanelBlock { x, y, width: w, height: h }
+    }).collect();
+    ui.set_panel_width(width);
+    ui.set_panel_height(height);
+    ui.set_panel_blocks(ModelRc::new(VecModel::from(blocks)));
+    let caps: Vec<PanelKeyCap> = placed.iter().map(|p| PanelKeyCap {
+        x: p.x,
+        y: p.y,
+        width: p.width,
+        height: p.height,
+        label: p.key.label.into(),
+        second_label: p.key.second.map(|(_, label)| label).unwrap_or_default().into(),
+        tone: p.key.tone as i32,
+        index: index_of(p.key.name),
+        second_index: p.key.second.map_or(-1, |(name, _)| index_of(name)),
+        count: count_of(p.key.name),
+        second_count: p.key.second.map_or(0, |(name, _)| count_of(name)),
+    }).collect();
+    ui.set_panel_keys(ModelRc::new(VecModel::from(caps)));
+    ui.set_panel_selected(app.selected_panel.map_or(-1, |i| i as i32));
+    let name = app.selected_panel.and_then(|i| names.get(i).copied());
+    let trigger = name.map(|n| format!("{HTTP_PREFIX}{n}"));
+    ui.set_panel_trigger(trigger.clone().unwrap_or_default().into());
+    ui.set_panel_label(name.and_then(panel::label).unwrap_or_default().trim_start_matches("Panel ").into());
+    ui.set_panel_note(name.map(|n| panel_note(n)).unwrap_or_default().into());
+    ui.set_panel_rules(part_rules(app, trigger.as_deref()));
+}
+
+/// Size of the keys on the Panel page: half key and gap.
+const PANEL_UNIT: f32 = 25.0;
+const PANEL_GAP: f32 = 6.0;
+
+fn panel_note(name: &str) -> String {
+    let trigger = format!("{HTTP_PREFIX}{name}");
+    let mut note = format!("押している間送るので、組み合わせの前半（{trigger}+shuttle:jogR など）や hold に使えます。");
+    for key in panel::keys() {
+        match key.second {
+            Some((second, label)) if key.name == name => {
+                note += &format!("\nすぐもう一度押すと、代わりに {HTTP_PREFIX}{second}（{label}）を送ります。");
+            }
+            Some((second, _)) if second == name => {
+                note += &format!("\n{} をすぐもう一度押したときに送ります。", key.label.replace('\n', " "));
+            }
+            _ => {}
+        }
+    }
+    note
+}
+
+/// Rules of all blocks using `trigger`, for the Shuttle and Panel pages.
+fn part_rules(app: &App, trigger: Option<&str>) -> ModelRc<PartRuleRow> {
+    let rows: Vec<PartRuleRow> = match (trigger, &app.ahk) {
         (Some(trigger), Some(doc)) => app.rules_using(trigger).into_iter().map(|(b, i)| {
             let block = doc.rules.block_at(b);
             let rule = &doc.rules.block(block)[i];
-            ShuttleRuleRow {
+            PartRuleRow {
                 block: b as i32,
                 rule: i as i32,
                 block_label: match block {
@@ -456,7 +520,26 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
         }).collect(),
         _ => vec![],
     };
-    ui.set_shuttle_rules(ModelRc::new(VecModel::from(shuttle_rules)));
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// Adds a rule to the shown block and selects it.
+fn add_rule(app: &mut App, trigger: String) {
+    let Some(rules) = app.rules_mut() else { return };
+    rules.push(Rule { trigger, context: "*".into(), action: "send {Down}".into() });
+    app.selected_rule = Some(rules.len() - 1);
+    app.selected_cursor = None;
+}
+
+/// Adds a rule for a part of the Shuttle or Panel page to the block shown on
+/// the AHK rules page; a combination starts with jog right as an example, to
+/// be edited there.
+fn add_part_rule(ui: &AppWindow, app: &mut App, part: String, combo: bool) {
+    let trigger = if combo { format!("{part}+{SHUTTLE_PREFIX}jogR") } else { part };
+    add_rule(app, trigger);
+    if let (Some(doc), Some(block)) = (&app.ahk, app.block()) {
+        ui.set_status(format!("「{}」にルールを追加しました。", doc.rules.block_label(block)).into());
+    }
 }
 
 type Shared = Arc<Mutex<App>>;
@@ -544,6 +627,7 @@ fn main() -> Result<()> {
         running_exes: vec![],
         selected_cursor: None,
         selected_shuttle: None,
+        selected_panel: None,
         settings: settings.clone(),
         runtime: runtime::Status::default(),
     }));
@@ -1017,13 +1101,6 @@ fn main() -> Result<()> {
         refresh(&ui, app, true);
     }));
 
-    let add_rule = |app: &mut App, trigger: String| {
-        let Some(rules) = app.rules_mut() else { return };
-        rules.push(Rule { trigger, context: "*".into(), action: "send {Down}".into() });
-        app.selected_rule = Some(rules.len() - 1);
-        app.selected_cursor = None;
-    };
-
     ui.on_rule_add(with_app!(|ui, app| {
         add_rule(app, String::new());
         refresh(&ui, app, true);
@@ -1040,19 +1117,24 @@ fn main() -> Result<()> {
         refresh(&ui, app, false);
     }));
 
-    // Adds to the block shown on the AHK rules page; a combination starts with
-    // jog right as an example, to be edited there.
     ui.on_shuttle_rule_add(with_app!(|ui, app, combo| {
         let Some(part) = app.selected_shuttle.and_then(|i| shuttle_parts().get(i).cloned()) else { return };
-        let trigger = if combo { format!("{part}+{SHUTTLE_PREFIX}jogR") } else { part };
-        add_rule(app, trigger);
-        if let (Some(doc), Some(block)) = (&app.ahk, app.block()) {
-            ui.set_status(format!("「{}」にルールを追加しました。", doc.rules.block_label(block)).into());
-        }
+        add_part_rule(&ui, app, part, combo);
         refresh(&ui, app, true);
     }));
 
-    ui.on_shuttle_rule_open(with_app!(|ui, app, block, rule| {
+    ui.on_panel_select(with_app!(|ui, app, index| {
+        app.selected_panel = Some(index as usize);
+        refresh(&ui, app, false);
+    }));
+
+    ui.on_panel_rule_add(with_app!(|ui, app, combo| {
+        let Some(name) = app.selected_panel.and_then(|i| panel::names().nth(i)) else { return };
+        add_part_rule(&ui, app, format!("{HTTP_PREFIX}{name}"), combo);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_part_rule_open(with_app!(|ui, app, block, rule| {
         app.select_block(block as usize);
         app.selected_rule = Some(rule as usize);
         refresh(&ui, app, true);

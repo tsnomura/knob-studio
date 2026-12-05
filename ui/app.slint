@@ -39,8 +39,34 @@ export struct ShuttlePart {
     count: int,
 }
 
-// Rule using the selected shuttle part, in any block
-export struct ShuttleRuleRow {
+// Key of the button panel (Panel page), placed by panel::layout
+export struct PanelKeyCap {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    label: string,
+    // Second function (double press), empty if none
+    second-label: string,
+    // 0 gray, 1 dark, 2 light, 3 red
+    tone: int,
+    // Index into panel::names() of the key and its second function (-1 if none)
+    index: int,
+    second-index: int,
+    // Rules using them
+    count: int,
+    second-count: int,
+}
+
+export struct PanelBlock {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// Rule using the part selected on the Shuttle or Panel page, in any block
+export struct PartRuleRow {
     block: int,
     rule: int,
     block-label: string,
@@ -647,6 +673,170 @@ component TableRow inherits Rectangle {
     }
 }
 
+// Key of the button panel: the key fires its trigger, the strip with the
+// small label its second function (double press).
+component PanelKey inherits Rectangle {
+    in property <PanelKeyCap> cap;
+    in property <int> selected: -1;
+    callback clicked(int);
+
+    property <bool> has-second: root.cap.second-label != "";
+    property <length> strip: root.has-second ? 20px : 0px;
+    property <color> face: root.cap.tone == 1 ? #2c2d30 : root.cap.tone == 2 ? #e9e9e5 : root.cap.tone == 3 ? #8e2f2f : #55575b;
+    property <color> ink: root.cap.tone == 2 ? #444444 : #eeeeee;
+
+    border-radius: 6px;
+    background: main.has-hover ? self.face.brighter(0.25) : self.face;
+    border-width: root.selected == root.cap.index ? 2px : 0px;
+    border-color: Palette.accent-background;
+
+    main := TouchArea {
+        height: parent.height - root.strip;
+        y: 0;
+        clicked => { root.clicked(root.cap.index); }
+    }
+    Text {
+        y: 0;
+        height: parent.height - root.strip;
+        width: parent.width;
+        text: root.cap.label;
+        font-size: 10px;
+        font-weight: 600;
+        color: root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.has-second: Rectangle {
+        x: 4px;
+        y: parent.height - root.strip;
+        width: parent.width - 8px;
+        height: root.strip - 3px;
+        border-radius: 4px;
+        border-width: root.selected == root.cap.second-index ? 2px : 0px;
+        border-color: Palette.accent-background;
+        background: second.has-hover ? #ffffff30 : transparent;
+        second := TouchArea {
+            clicked => { root.clicked(root.cap.second-index); }
+        }
+        Text {
+            text: root.cap.second-label;
+            font-size: 9px;
+            font-weight: 700;
+            color: root.ink.transparentize(0.25);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.cap.count > 0: Rectangle {
+        x: parent.width - self.width + 4px;
+        y: -4px;
+        width: 16px;
+        height: 14px;
+        border-radius: 7px;
+        background: Colors.ahk;
+        Text {
+            text: root.cap.count;
+            font-size: 9px;
+            font-weight: 700;
+            color: white;
+        }
+    }
+    if root.cap.second-count > 0: Rectangle {
+        x: parent.width - self.width + 4px;
+        y: parent.height - self.height + 4px;
+        width: 16px;
+        height: 14px;
+        border-radius: 7px;
+        background: Colors.ahk;
+        Text {
+            text: root.cap.second-count;
+            font-size: 9px;
+            font-weight: 700;
+            color: white;
+        }
+    }
+}
+
+// Right pane of the Shuttle and Panel pages: selected part and the rules using it
+component PartInspector inherits Rectangle {
+    in property <bool> selected;
+    in property <string> label;
+    in property <string> trigger;
+    in property <string> note;
+    // Part can start a combination
+    in property <bool> held;
+    in property <[PartRuleRow]> rules;
+    in property <bool> enabled;
+    // true: combination starting with the part
+    callback add(bool);
+    // block index, rule index
+    callback open(int, int);
+
+    width: 360px;
+    border-width: 1px;
+    border-color: Palette.border;
+    background: Palette.alternate-background;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            text: root.selected ? root.label : "部品をクリックして選択";
+            font-size: 14px;
+            font-weight: 700;
+        }
+        if root.selected: Text {
+            text: root.trigger;
+            color: Colors.muted;
+        }
+        if root.selected: Text {
+            text: root.note;
+            color: Colors.muted;
+            wrap: word-wrap;
+        }
+        if root.selected: HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            FlatButton {
+                text: "ルールを追加";
+                glyph: Icons.add;
+                enabled: root.enabled;
+                clicked => { root.add(false); }
+            }
+            if root.held: FlatButton {
+                text: "組み合わせを追加";
+                glyph: Icons.add;
+                enabled: root.enabled;
+                clicked => { root.add(true); }
+            }
+        }
+        if root.selected: Text {
+            text: "AHK ルールのページで表示中のブロックに追加します。";
+            color: Colors.muted;
+            font-size: 11px;
+        }
+
+        if root.selected: SectionHeader { text: "このトリガーを使うルール（クリックで AHK ルールへ）"; }
+        if root.selected: VerticalLayout {
+            TableHeader { titles: ["ブロック", "トリガー", "動作"]; widths: [64px, 140px, 110px]; }
+            if root.rules.length == 0: Text {
+                text: "なし";
+                color: Colors.muted;
+                height: 24px;
+                vertical-alignment: center;
+            }
+            for row in root.rules: TableRow {
+                cells: [row.block-label, row.trigger, row.action];
+                widths: [64px, 140px, 110px];
+                invalid: row.error;
+                clicked => { root.open(row.block, row.rule); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Knob Studio" + (file-name == "" ? "" : " — " + file-name) + (dirty ? " *" : "");
     icon: @image-url("icon.svg");
@@ -759,10 +949,21 @@ export component AppWindow inherits Window {
     in property <string> shuttle-label;
     // Selected part has a held state (button, ring position)
     in property <bool> shuttle-held;
-    in property <[ShuttleRuleRow]> shuttle-rules;
+    in property <[PartRuleRow]> shuttle-rules;
     in-out property <int> shuttle-slow-ms;
     in-out property <int> shuttle-fast-ms;
     in-out property <int> shuttle-key-delay-ms;
+
+    // Panel page: keys of the button panel, selected part (index into panel::names())
+    in property <[PanelBlock]> panel-blocks;
+    in property <[PanelKeyCap]> panel-keys;
+    in property <length> panel-width;
+    in property <length> panel-height;
+    in property <int> panel-selected: -1;
+    in property <string> panel-trigger;
+    in property <string> panel-label;
+    in property <string> panel-note;
+    in property <[PartRuleRow]> panel-rules;
 
     callback new-file();
     callback open-file();
@@ -811,8 +1012,10 @@ export component AppWindow inherits Window {
     callback shuttle-select(int);
     // true: combination starting with the part
     callback shuttle-rule-add(bool);
-    // block index, rule index
-    callback shuttle-rule-open(int, int);
+    callback panel-select(int);
+    callback panel-rule-add(bool);
+    // Opens rule on the AHK rules page: block index, rule index
+    callback part-rule-open(int, int);
 
     property <length> cell: 76px;
     property <length> gap: 8px;
@@ -845,6 +1048,7 @@ export component AppWindow inherits Window {
             title: "表示";
             MenuItem { title: "Mini Keyboard"; activated => { root.tab = 0; } }
             MenuItem { title: "Shuttle"; activated => { root.tab = 2; } }
+            MenuItem { title: "Panel"; activated => { root.tab = 3; } }
             MenuItem { title: "AHK ルール"; activated => { root.tab = 1; } }
             MenuSeparator {}
             MenuItem { title: root.show-log ? "✓ ログ" : "   ログ"; activated => { root.show-log = !root.show-log; } }
@@ -900,7 +1104,7 @@ export component AppWindow inherits Window {
                     ToolBtn { glyph: Icons.copy; hint: "選択したルールを複製"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
                     ToolBtn { glyph: Icons.delete; hint: "選択したルールを削除"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-delete(); } }
                 }
-                if root.tab == 2: HorizontalLayout {
+                if root.tab == 2 || root.tab == 3: HorizontalLayout {
                     spacing: 0px;
                     ToolBtn { glyph: Icons.open; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
                     ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存（ShuttleBridge.ahk も書き出す）"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
@@ -915,9 +1119,10 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 6px;
                 alignment: start;
-                // tab 番号はページの中身（0 ミニキーボード, 1 AHK ルール, 2 Shuttle）で、並び順とは別
+                // tab 番号はページの中身（0 ミニキーボード, 1 AHK ルール, 2 Shuttle, 3 Panel）で、並び順とは別
                 TabItem { text: "Mini Keyboard" + (root.dirty ? " ●" : ""); active: root.tab == 0; clicked => { root.tab = 0; } }
                 TabItem { text: "Shuttle"; active: root.tab == 2; clicked => { root.tab = 2; } }
+                TabItem { text: "Panel"; active: root.tab == 3; clicked => { root.tab = 3; } }
                 TabItem { text: "AHK ルール" + (root.ahk-dirty ? " ●" : ""); active: root.tab == 1; clicked => { root.tab = 1; } }
             }
             Rectangle {
@@ -1324,78 +1529,95 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Inspector
-                Rectangle {
-                    width: 360px;
-                    border-width: 1px;
-                    border-color: Palette.border;
-                    background: Palette.alternate-background;
+                PartInspector {
+                    selected: root.shuttle-selected >= 0;
+                    label: root.shuttle-label;
+                    trigger: root.shuttle-trigger;
+                    note: (root.shuttle-held
+                        ? "押している間があるので、組み合わせの前半（" + root.shuttle-trigger + "+shuttle:jogR など）や hold に使えます。"
+                        : "離す合図がないので、単独か組み合わせの後半にだけ使えます。")
+                        + (root.shuttle-selected >= 10 ? "\nボタンを押している間は、ボタンとの組み合わせのルールだけを実行します。" : "");
+                    held: root.shuttle-held;
+                    rules: root.shuttle-rules;
+                    enabled: root.ahk-path != "" && !root.busy;
+                    add(combo) => { root.shuttle-rule-add(combo); root.tab = 1; }
+                    open(block, rule) => { root.part-rule-open(block, rule); root.tab = 1; }
+                }
+            }
 
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 6px;
+            // Panel page: keys of the button panel served by ahk-http, and the rules using them
+            if root.tab == 3: HorizontalLayout {
+                width: pages.width;
+                height: pages.height;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: root.ahk-path == "" ? "ルールファイルが開かれていません（AHK > ルールファイルを開く…）"
+                            : "タブレット用のボタンパネル（Speed Editor の左 2 ブロック）。キーは http:<名前> を押している間送り、下の小さい文字はすぐもう一度押したときに送ります。キーか小さい文字をクリックすると、それを使うルールを表示します。";
+                        color: Colors.muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
                         alignment: start;
+                        Rectangle {
+                            width: root.panel-width + 24px;
+                            height: root.panel-height + 24px;
+                            background: #4b4c50;
+                            border-radius: 14px;
 
-                        Text {
-                            text: root.shuttle-selected < 0 ? "部品をクリックして選択" : root.shuttle-label;
-                            font-size: 14px;
-                            font-weight: 700;
-                        }
-                        if root.shuttle-selected >= 0: Text {
-                            text: root.shuttle-trigger;
-                            color: Colors.muted;
-                        }
-                        if root.shuttle-selected >= 0: Text {
-                            text: root.shuttle-held
-                                ? "押している間があるので、組み合わせの前半（" + root.shuttle-trigger + "+shuttle:jogR など）や hold に使えます。"
-                                : "離す合図がないので、単独か組み合わせの後半にだけ使えます。";
-                            color: Colors.muted;
-                            wrap: word-wrap;
-                        }
-                        if root.shuttle-selected >= 10: Text {
-                            text: "ボタンを押している間は、ボタンとの組み合わせのルールだけを実行します。";
-                            color: Colors.muted;
-                            wrap: word-wrap;
-                        }
-                        if root.shuttle-selected >= 0: HorizontalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            FlatButton {
-                                text: "ルールを追加";
-                                glyph: Icons.add;
-                                enabled: root.ahk-path != "" && !root.busy;
-                                clicked => { root.shuttle-rule-add(false); root.tab = 1; }
+                            for block in root.panel-blocks: Rectangle {
+                                x: block.x + 12px;
+                                y: block.y + 12px;
+                                width: block.width;
+                                height: block.height;
+                                background: #111214;
+                                border-radius: 8px;
                             }
-                            if root.shuttle-held: FlatButton {
-                                text: "組み合わせを追加";
-                                glyph: Icons.add;
-                                enabled: root.ahk-path != "" && !root.busy;
-                                clicked => { root.shuttle-rule-add(true); root.tab = 1; }
-                            }
-                        }
-                        if root.shuttle-selected >= 0: Text {
-                            text: "AHK ルールのページで表示中のブロックに追加します。";
-                            color: Colors.muted;
-                            font-size: 11px;
-                        }
-
-                        if root.shuttle-selected >= 0: SectionHeader { text: "このトリガーを使うルール（クリックで AHK ルールへ）"; }
-                        if root.shuttle-selected >= 0: VerticalLayout {
-                            TableHeader { titles: ["ブロック", "トリガー", "動作"]; widths: [64px, 140px, 110px]; }
-                            if root.shuttle-rules.length == 0: Text {
-                                text: "なし";
-                                color: Colors.muted;
-                                height: 24px;
-                                vertical-alignment: center;
-                            }
-                            for row in root.shuttle-rules: TableRow {
-                                cells: [row.block-label, row.trigger, row.action];
-                                widths: [64px, 140px, 110px];
-                                invalid: row.error;
-                                clicked => { root.shuttle-rule-open(row.block, row.rule); root.tab = 1; }
+                            for cap in root.panel-keys: PanelKey {
+                                x: cap.x + 12px;
+                                y: cap.y + 12px;
+                                width: cap.width;
+                                height: cap.height;
+                                cap: cap;
+                                selected: root.panel-selected;
+                                clicked(index) => { root.panel-select(index); }
                             }
                         }
                     }
+
+                    if root.panel-url != "": HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "パネルの URL"; vertical-alignment: center; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text: root.panel-url;
+                            read-only: true;
+                        }
+                    }
+                    Text {
+                        text: root.panel-url == "" ? "AHK ルールのページで HTTP のトークンを設定すると、パネルを開けます。"
+                            : "タブレットのブラウザで開きます（iPad はホーム画面に追加すると全画面）。ルールの有無は保存すると反映します。";
+                        color: Colors.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                PartInspector {
+                    selected: root.panel-selected >= 0;
+                    label: root.panel-label;
+                    trigger: root.panel-trigger;
+                    note: root.panel-note;
+                    held: true;
+                    rules: root.panel-rules;
+                    enabled: root.ahk-path != "" && !root.busy;
+                    add(combo) => { root.panel-rule-add(combo); root.tab = 1; }
+                    open(block, rule) => { root.part-rule-open(block, rule); root.tab = 1; }
                 }
             }
 
