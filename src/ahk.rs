@@ -15,7 +15,7 @@ pub struct Rule {
     pub trigger: String,
     /// Cursor context name or `*`.
     pub context: String,
-    /// `scrub <px>`, `send <keys>` or `hold <key>`.
+    /// `scrub <px>`, `send <keys>`, `hold <key>` or `run <command line>`.
     pub action: String,
 }
 
@@ -25,16 +25,19 @@ pub enum ActionKind {
     Send,
     /// Key is held down while trigger is.
     Hold,
+    /// Command line started hidden, without waiting.
+    Run,
 }
 
 impl ActionKind {
-    pub const ALL: [ActionKind; 3] = [ActionKind::Scrub, ActionKind::Send, ActionKind::Hold];
+    pub const ALL: [ActionKind; 4] = [ActionKind::Scrub, ActionKind::Send, ActionKind::Hold, ActionKind::Run];
 
     pub fn name(self) -> &'static str {
         match self {
             ActionKind::Scrub => "scrub",
             ActionKind::Send => "send",
             ActionKind::Hold => "hold",
+            ActionKind::Run => "run",
         }
     }
 }
@@ -104,7 +107,7 @@ impl Rule {
             return Some("| は使えません".into());
         }
         match self.parsed_action() {
-            None => Some("動作は scrub / send / hold のどれかです".into()),
+            None => Some("動作は scrub / send / hold / run のどれかです".into()),
             Some((ActionKind::Scrub, arg)) if !is_scrub_arg(arg) => Some("scrub には移動量（整数）を指定します。速度で加速するなら 5 x4 のように最大倍率を付けます".into()),
             Some((ActionKind::Send, "")) => Some("send には送るキーを指定します".into()),
             Some((ActionKind::Send, arg)) if has_modifier_word(arg) => Some(match send_keys_suggestion(arg) {
@@ -113,6 +116,7 @@ impl Rule {
             }),
             Some((ActionKind::Hold, "")) => Some("hold には押すキー（Ctrl, LButton など）を指定します".into()),
             Some((ActionKind::Hold, arg)) if arg.contains(['{', '}', ' ']) => Some("hold にはキー名を 1 つだけ指定します（例: Ctrl）".into()),
+            Some((ActionKind::Run, "")) => Some("run には実行するコマンドを指定します（例: run notepad.exe）".into()),
             _ => None,
         }
     }
@@ -805,6 +809,8 @@ code=Code.exe
         assert_eq!(rule("hold Ctrl").error(), None);
         assert!(rule("hold").error().is_some());
         assert!(rule("hold {Ctrl}").error().is_some());
+        assert_eq!(rule(r#"run "C:\Program Files\x.exe" -l lua a.lua"#).error(), None);
+        assert!(rule("run").error().is_some());
         assert!(rule("scrub x").error().is_some());
         assert!(rule("send").error().is_some());
         assert!(rule("jump 3").error().is_some());
