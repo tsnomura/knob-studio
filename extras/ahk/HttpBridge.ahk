@@ -5,6 +5,11 @@
 ;   [Http]   Port=8765 / Token=...（knob-studio で設定。Token が空なら何もしない）
 ;            MdnsName=hoso-ahk（任意）→ <名前>.local をこの PC の IPv4 アドレスとして LAN に知らせる
 ;   [Rules]  12=http:mute|*|send {Volume_Mute}   → POST http://<PC>:8765/action/mute
+;            13=http:split+shuttle:jogR|*|...     → http:split を押している間のジョグ
+;
+; /action/<名前> は押してすぐ離す。/action/<名前>/down と /up で押す・離すを分けて送れるので、
+; hold や組み合わせの前半にも使える。押している間は down を送り直してもらい（ボタンパネルは
+; 0.5 秒ごと）、HTTP_HOLD_TIMEOUT_MS 届かなければ離した扱いにする（up が届かなかったとき用）。
 ;
 ; MdnsName は Android のため。Windows 標準の mDNS は <PC名>.local に答えるが、Android の
 ; 問い合わせ（5353 以外のポートから送り、そこへの直接の返事を待つ）には答えない。Bonjour は
@@ -15,7 +20,8 @@
 ; アクション名を WM_COPYDATA で受け取る。コンテキスト（今のカーソル）とアプリ（アクティブウィンドウ）は
 ; 通常のルールと同じく決まる。[Rules.<アプリ名>] や [Default] にも書ける。
 ;
-; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / RULES / HandleTrigger を使う。
+; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / RULES / HELD / VIRTUAL_DOWN /
+; HandleTrigger / HandleTriggerUp を使う。
 ; ResolveKnob.ahk の LoadRules では、http: のトリガーをホットキーにしないこと:
 ;       triggers[key] := true
 ;   を
@@ -30,6 +36,11 @@ global httpPid := 0
 global mdnsPid := 0
 ; dns-sd.exe の登録のサービス名。再読み込み前のものを見分けるのにも使う
 global MDNS_SERVICE := "ahk-http"
+global HTTP_HOLD_TIMEOUT_MS := 1500
+; 受けたがまだ処理していない [op, トリガー]（op は tap / down / up）
+global httpEvents := []
+; 押しているトリガー → 最後に down が届いた時刻
+global httpSeen := Map()
 
 OnMessage(0x4A, OnHttpCopyData)
 StartHttpServer()
@@ -96,23 +107,89 @@ LanAddress()
     return ""
 }
 
-; 1 = ルールがある（実行する）、0 = 無い
+; "<op> <名前>"（op は tap / down / up。名前だけなら tap）。
+; 1 = そのトリガーを使うルールがある（実行する）、0 = 無い。up は常に 1
 OnHttpCopyData(wParam, lParam, msg, hwnd)
 {
     if hwnd != httpGui.Hwnd || NumGet(lParam, 0, "UPtr") != HTTP_MAGIC
         return
-    name := StrGet(NumGet(lParam, A_PtrSize * 2, "Ptr"), NumGet(lParam, A_PtrSize, "UInt") // 2, "UTF-16")
-    trigger := "http:" name
+    text := StrGet(NumGet(lParam, A_PtrSize * 2, "Ptr"), NumGet(lParam, A_PtrSize, "UInt") // 2, "UTF-16")
+    parts := StrSplit(text, " ", , 2)
+    op := parts.Length = 2 ? parts[1] : "tap"
+    trigger := "http:" parts[parts.Length]
 
+    if op != "up" && !HttpRuleExists(trigger)
+        return 0
+    if op = "down"
+        httpSeen[trigger] := A_TickCount
+    ; ahk-http は返事を待っているので、実行はメッセージ処理の後に回す。
+    ; down と up の順が入れ替わらないよう、届いた順に処理する
+    httpEvents.Push([op, trigger])
+    SetTimer(ProcessHttpEvents, -1)
+    return 1
+}
+
+; trigger そのもののルールか、組み合わせの前半に使うルールがあるか
+HttpRuleExists(trigger)
+{
     for rule in RULES
     {
-        ; HTTP には離す合図がないので hold は実行しない
-        if rule.key = trigger && rule.kind != "hold"
+        if rule.key = trigger
+            return true
+        for prefix in rule.prefixes
+            if prefix = trigger
+                return true
+    }
+    return false
+}
+
+ProcessHttpEvents()
+{
+    while httpEvents.Length
+    {
+        event := httpEvents.RemoveAt(1)
+        trigger := event[2]
+        switch event[1]
         {
-            ; ahk-http は返事を待っているので、実行はメッセージ処理の後に回す
-            SetTimer(() => HandleTrigger(trigger), -1)
-            return 1
+            case "tap":
+                HandleTrigger(trigger)
+                if HELD.Has(trigger)
+                    HandleTriggerUp(trigger)
+            case "down":
+                ; 押している間に送り直される down は、時刻を更新するだけ
+                if VIRTUAL_DOWN.Has(trigger)
+                    continue
+                VIRTUAL_DOWN[trigger] := true
+                HandleTrigger(trigger)
+                SetTimer(CheckHttpHeld, 250)
+            case "up":
+                HttpUp(trigger)
         }
     }
-    return 0
+}
+
+HttpUp(trigger)
+{
+    if httpSeen.Has(trigger)
+        httpSeen.Delete(trigger)
+    if !VIRTUAL_DOWN.Has(trigger)
+        return
+    VIRTUAL_DOWN.Delete(trigger)
+    HandleTriggerUp(trigger)
+}
+
+; down が途切れたもの（up が届かなかった）を離す
+CheckHttpHeld()
+{
+    stale := []
+    for trigger, seen in httpSeen
+        if A_TickCount - seen > HTTP_HOLD_TIMEOUT_MS
+            stale.Push(trigger)
+    for trigger in stale
+    {
+        Log(trigger " timed out")
+        HttpUp(trigger)
+    }
+    if !httpSeen.Count
+        SetTimer(CheckHttpHeld, 0)
 }

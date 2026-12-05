@@ -83,16 +83,37 @@ own mDNS never sends. For Android set an alias in the AHK rules page
 Apple's Bonjour, which answers Android) while ahk-http runs. The alias must
 differ from the PC name, which Windows already claims.
 
-204 fired, 401 bad token, 404 no rule for `http:<name>`, 503 AHK not running.
+This presses and releases at once. To hold, send press and release apart:
+
+```
+POST /action/<name>/down     again every 0.5 s while held
+POST /action/<name>/up
+```
+
+AHK releases a trigger whose `down`s stop for 1.5 s (`up` lost, tablet
+asleep). So `hold` works, and `http:<name>` can start a combination
+(`http:split+shuttle:jogR`) or end one (`F13+http:mute`).
+
+204 fired, 401 bad token, 404 no rule uses `http:<name>`, 503 AHK not running.
 `GET /` answers without a token, to check the PC is reachable.
+
+### Button panel
+
+`GET /panel?token=<token>` is a page for a tablet with the two left key
+blocks of the DaVinci Resolve Speed Editor (`src/panel.rs`; its search dial
+and right keys are left to the ShuttleXpress). Each key fires `http:<key>`
+(`http:roll`, `http:trimIn`, `http:cam1`, …) while it is touched; as on the
+Speed Editor, pressing again quickly fires the function under the label
+instead (`http:slide`, `http:undo`, …). Keys without a rule are dimmed. The
+AHK rules page shows the URL; on iPad, "Add to Home Screen" opens it full
+screen.
 
 ```
 phone ──HTTP──▶ ahk-http.exe ──WM_COPYDATA──▶ HttpBridge.ahk ──▶ rule http:<name>
                 (port and token from knob_rules.ini)
 ```
 
-Context and app work as for other rules (current cursor, active window). `hold` cannot be used with
-`http:` triggers, since HTTP has no release.
+Context and app work as for other rules (current cursor, active window).
 
 Setup:
 
@@ -108,7 +129,8 @@ Setup:
 
    It starts `ahk-http.exe` hidden with the rules file, restarts it when AHK
    reloads (rules file saved) and stops it on exit. It uses `RULES_FILE`,
-   `RULES` and `HandleTrigger` of `ResolveKnob.ahk`.
+   `RULES`, `HELD`, `VIRTUAL_DOWN`, `HandleTrigger` and `HandleTriggerUp` of
+   `ResolveKnob.ahk`.
 3. In `LoadRules` of `ResolveKnob.ahk`, do not register `http:` triggers as
    hotkeys:
 

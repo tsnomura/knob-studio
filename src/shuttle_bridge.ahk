@@ -15,8 +15,9 @@
 ;
 ; jog / ringR / ringL / ring0 には離す合図がないので、hold は押してすぐ離すだけになる。
 ; ringR と ringR3 のように両方にルールがあれば、両方とも実行する。
-; ボタンを押している間は、リングの位置（ringR1〜7, ringL1〜7）はボタンとの組み合わせのルールにだけ使う
-; （ボタン＋リングでトリム、リングだけで再生、のように分けられる）。ring0 は止めるのに使うので常に送る。
+; ボタン（または HTTP のキー）を押している間は、リングの位置（ringR1〜7, ringL1〜7）は
+; その組み合わせのルールにだけ使う（ボタン＋リングでトリム、リングだけで再生、のように分けられる）。
+; ring0 は止めるのに使うので常に送る。
 ;
 ; トリガー名（SHUTTLE_BUTTONS など）は、knob-studio がこのファイルを書き出すときに先頭に書く。
 ; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / HELD / VIRTUAL_DOWN /
@@ -164,7 +165,7 @@ ShuttleRingChanged(ring, gone)
     }
     position := RingPosition(ring)
     ; 回している途中の位置は飛ばす（後ろにもう次の位置が届いている）
-    fire := !RingMovesOn() && (!ShuttleButtonDown() || HasComboRule(position))
+    fire := !RingMovesOn() && (!VirtualKeyDown() || HasComboRule(position))
     ; Resolve は L を一度に何回も送ると取りこぼすので、1 キーずつ間を空ける
     SendMode("Event")
     SetKeyDelay(SHUTTLE_KEY_DELAY_MS, 10)
@@ -195,13 +196,9 @@ RingMovesOn()
     return false
 }
 
-ShuttleButtonDown()
-{
-    for button in SHUTTLE_BUTTONS
-        if VIRTUAL_DOWN.Has(button)
-            return true
-    return false
-}
+; ボタンか、HTTP のキー（http:split など）を押しているか。
+; ここでは前の位置を離し、新しい位置はまだ押していないので、リングの位置は VIRTUAL_DOWN に無い
+VirtualKeyDown() => VIRTUAL_DOWN.Count > 0
 
 ; 今押しているものとの組み合わせで trigger のルールがあるか
 HasComboRule(trigger)

@@ -50,9 +50,10 @@ impl Rule {
         self.trigger_keys().last().copied().unwrap_or("")
     }
 
-    /// Action name if rule is fired by HTTP (`http:<name>`, see `ahk-http`).
+    /// Action name if rule is fired by HTTP (`http:<name>`, see `ahk-http`),
+    /// alone or as last key of a combination.
     pub fn http_name(&self) -> Option<&str> {
-        self.trigger.trim().strip_prefix(HTTP_PREFIX)
+        self.key().strip_prefix(HTTP_PREFIX)
     }
 
     /// Splits action into kind and argument.
@@ -66,14 +67,7 @@ impl Rule {
         if self.trigger.trim().is_empty() {
             return Some("トリガーが空です".into());
         }
-        if let Some(name) = self.http_name() {
-            if !is_http_name(name) {
-                return Some("http: の後には英数字・-・_ で名前を書きます（例: http:mute）".into());
-            }
-            if matches!(self.parsed_action(), Some((ActionKind::Hold, _))) {
-                return Some("HTTP には離す合図がないので hold は使えません".into());
-            }
-        } else if self.trigger_keys().iter().any(|k| k.is_empty()) {
+        if self.trigger_keys().iter().any(|k| k.is_empty()) {
             return Some("組み合わせは F15+F18 のように書きます".into());
         } else {
             let keys = self.trigger_keys();
@@ -81,8 +75,15 @@ impl Rule {
                 if !key.contains(':') {
                     continue;
                 }
+                // HTTP は /down と /up で押す・離すを送れる（/action/<name> は押してすぐ離す）
+                if let Some(name) = key.strip_prefix(HTTP_PREFIX) {
+                    if !is_http_name(name) {
+                        return Some("http: の後には英数字・-・_ で名前を書きます（例: http:mute）".into());
+                    }
+                    continue;
+                }
                 let Some(name) = key.strip_prefix(SHUTTLE_PREFIX) else {
-                    return Some(format!("{key}: コロン付きのトリガーは http:名前 か shuttle:… だけです（http: は組み合わせに使えません）"));
+                    return Some(format!("{key}: コロン付きのトリガーは http:名前 か shuttle:… だけです"));
                 };
                 match shuttle_held(name) {
                     None => return Some(format!("{key}: shuttle: の後は b1〜b5 / jogR / jogL / ringR / ringL / ring0 / ringR1〜ringR7 / ringL1〜ringL7 です")),
@@ -830,8 +831,12 @@ code=Code.exe
         assert_eq!(http("http:next-tab_2", "scrub 5").error(), None);
         assert!(http("http:", "send a").error().is_some());
         assert!(http("http:a.b", "send a").error().is_some());
-        assert!(http("http:a+b", "send a").error().is_some());
-        assert!(http("http:grab", "hold LButton").error().is_some());
+        assert!(http("http:a b", "send a").error().is_some());
+        assert_eq!(http("http:grab", "hold LButton").error(), None);
+        assert_eq!(http("http:split+shuttle:jogR", "send a").error(), None);
+        assert_eq!(http("F13+http:mute", "send a").error(), None);
+        assert_eq!(http("F13+http:mute", "send a").http_name(), Some("mute"));
+        assert_eq!(http("http:split+F13", "send a").http_name(), None);
 
         let shuttle = |trigger: &str, action: &str| Rule { trigger: trigger.into(), context: "*".into(), action: action.into() };
         assert_eq!(shuttle("shuttle:jogR", "scrub 5 x4").error(), None);
@@ -852,7 +857,6 @@ code=Code.exe
             }
         }
         assert!(shuttle("foo:bar", "send a").error().is_some());
-        assert!(shuttle("F13+http:mute", "send a").error().is_some());
         assert!(SHUTTLE_TRIGGERS.iter().all(|t| shuttle(t, "send a").error().is_none()));
 
         assert_eq!(shuttle_label("shuttle:b3").as_deref(), Some("Shuttle ボタン3"));
