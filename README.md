@@ -105,8 +105,12 @@ and right keys are left to the ShuttleXpress). Each key fires `http:<key>`
 (`http:roll`, `http:trimIn`, `http:cam1`, …) while it is touched; as on the
 Speed Editor, pressing again quickly fires the function under the label
 instead (`http:slide`, `http:undo`, …). Keys without a rule are dimmed. The
-AHK rules page shows the URL; on iPad, "Add to Home Screen" opens it full
-screen.
+AHK rules and Panel pages show the URL; on iPad, "Add to Home Screen" opens
+it full screen.
+
+The Panel page of knob-studio draws the same keys: clicking a key or its
+small label lists the rules of all blocks that use it and adds a rule or a
+combination (`http:split+shuttle:jogR`), like the Shuttle page.
 
 ```
 phone ──HTTP──▶ ahk-http.exe ──WM_COPYDATA──▶ HttpBridge.ahk ──▶ rule http:<name>

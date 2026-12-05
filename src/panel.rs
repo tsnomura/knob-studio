@@ -125,6 +125,55 @@ pub fn label(name: &str) -> Option<String> {
     })
 }
 
+/// Key placed on the Panel page of knob-studio, in logical pixels.
+#[derive(Debug)]
+pub struct Placed {
+    pub key: &'static Key,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Blocks (x, y, width, height) and keys of the panel drawn with keys of
+/// `unit * 2 + gap` pixels, `gap` apart.
+pub fn layout(unit: f32, gap: f32) -> (Vec<[f32; 4]>, Vec<Placed>) {
+    let half = unit + gap;
+    let row = 2.0 * unit + gap;
+    // between blocks
+    let space = 3.0 * gap;
+    let mut groups = vec![];
+    let mut placed = vec![];
+    let mut left = 0.0;
+    for column in COLUMNS {
+        let mut top = 0.0;
+        let mut column_width: f32 = 0.0;
+        for group in column {
+            let (mut col, mut line) = (0u8, 0u8);
+            for key in group.keys {
+                if col + key.width > group.width {
+                    (col, line) = (0, line + 1);
+                }
+                placed.push(Placed {
+                    key,
+                    x: left + gap + col as f32 * half,
+                    y: top + gap + line as f32 * (row + gap),
+                    width: key.width as f32 * half - gap,
+                    height: row,
+                });
+                col += key.width;
+            }
+            let width = group.width as f32 * half + gap;
+            let height = (line + 1) as f32 * (row + gap) + gap;
+            groups.push([left, top, width, height]);
+            top += height + space;
+            column_width = column_width.max(width);
+        }
+        left += column_width + space;
+    }
+    (groups, placed)
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -326,6 +375,19 @@ mod tests {
             let total: u32 = group.keys.iter().map(|k| k.width as u32).sum();
             assert_eq!(total % group.width as u32, 0);
         }
+    }
+
+    #[test]
+    fn layout_rows() {
+        let (groups, placed) = layout(20.0, 4.0);
+        assert_eq!(groups.len(), 4);
+        assert_eq!(placed.len(), keys().count());
+        let find = |name: &str| placed.iter().find(|p| p.key.name == name).unwrap();
+        // IN and OUT share a row as wide as three keys
+        assert_eq!(find("in").y, find("out").y);
+        assert_eq!(find("out").x + find("out").width, find("rippleOverwrite").x + find("rippleOverwrite").width);
+        assert!(find("trimIn").y > find("in").y);
+        assert_eq!(find("stopPlay").width, groups[3][2] - 8.0);
     }
 
     #[test]
