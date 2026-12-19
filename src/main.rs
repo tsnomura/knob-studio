@@ -98,8 +98,6 @@ impl AhkDoc {
                 }
             }
         }
-        // AHK は knob_rules.ini が変わると再読み込みするので、先に書く
-        ahk::write_shuttle_bridge(&self.path)?;
         self.rules.save(&self.path)?;
         self.saved_http_port = http_port_of(&self.rules);
         self.mtime = ahk::modified_time(&self.path);
@@ -1336,9 +1334,8 @@ fn main() -> Result<()> {
 
     ui.on_script_start(with_app!(|ui, app| {
         let Some(doc) = &app.ahk else { return };
-        let script = doc.path.with_file_name(runtime::DEFAULT_SCRIPT);
-        let message = match runtime::start(&script) {
-            Ok(()) => format!("{} を起動しました。", script.display()),
+        let message = match runtime::start_for_rules(&doc.path) {
+            Ok(script) => format!("{} を起動しました。", script.display()),
             Err(e) => format!("{e:#}"),
         };
         ui.set_status(message.into());
@@ -1371,7 +1368,7 @@ fn show_runtime(ui: &AppWindow, status: &runtime::Status, http_port: Option<u16>
     ui.set_script_text(match (&status.script, has_rules) {
         (_, false) => String::new(),
         (Some(script), _) => format!("実行中 {}", script.path.display()),
-        (None, _) => format!("停止（起動すると {} を実行）", runtime::DEFAULT_SCRIPT),
+        (None, _) => format!("停止（起動すると {} を実行）", runtime::start_label()),
     }.into());
 
     let (state, text) = match (http_port, &status.script) {

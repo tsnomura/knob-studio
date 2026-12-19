@@ -177,18 +177,13 @@ pub fn shuttle_has_held(key: &str) -> bool {
     key.strip_prefix(SHUTTLE_PREFIX).and_then(shuttle_held) == Some(true)
 }
 
-/// `ShuttleBridge.ahk`: the trigger names above, then `shuttle_bridge.ahk`.
-pub fn shuttle_bridge() -> String {
+/// Expected trigger-name globals at top of `runtime/ShuttleBridge.ahk`.
+#[cfg(test)]
+fn shuttle_bridge_header() -> String {
     let name = |n: &str| format!("\"{SHUTTLE_PREFIX}{n}\"");
     let list = |names: Vec<String>| format!("[{}]", names.join(", "));
     let numbered = |prefix: &str, max: u8| list((1..=max).map(|i| name(&format!("{prefix}{i}"))).collect());
-    let mut out = String::from(
-        "#Requires AutoHotkey v2\n\
-         \n\
-         ; knob-studio が knob_rules.ini を保存するときに書き出す。ここを直しても上書きされるので、\n\
-         ; knob-studio の src/shuttle_bridge.ahk（処理）と src/ahk.rs（トリガー名）を直す。\n\
-         \n",
-    );
+    let mut out = String::new();
     for (var, value) in [
         ("SHUTTLE_BUTTONS", numbered("b", SHUTTLE_BUTTONS)),
         ("SHUTTLE_JOG_R", name("jogR")),
@@ -201,19 +196,7 @@ pub fn shuttle_bridge() -> String {
     ] {
         out.push_str(&format!("global {var} := {value}\n"));
     }
-    out.push('\n');
-    out.push_str(&include_str!("shuttle_bridge.ahk").replace("\r\n", "\n"));
     out
-}
-
-/// Writes `ShuttleBridge.ahk` next to rules file, unless it is up to date.
-pub fn write_shuttle_bridge(rules_path: &Path) -> Result<()> {
-    let path = rules_path.with_file_name("ShuttleBridge.ahk");
-    let text = shuttle_bridge().replace('\n', "\r\n");
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return Ok(());
-    }
-    std::fs::write(&path, text).with_context(|| format!("{} に書けません", path.display()))
 }
 
 /// Where shuttle trigger comes from, e.g. "Shuttle ジョグ右".
@@ -891,8 +874,10 @@ code=Code.exe
 
     #[test]
     fn shuttle_bridge_names() {
-        let bridge = shuttle_bridge();
-        let header = &bridge[..bridge.find("; Contour ShuttleXpress").unwrap()];
+        let bridge = include_str!("../runtime/ShuttleBridge.ahk").replace("\r\n", "\n");
+        let split_at = bridge.find("; Contour ShuttleXpress").unwrap();
+        let (header, body) = (&bridge[..split_at], &bridge[split_at..]);
+        assert!(header.contains(&shuttle_bridge_header()), "runtime/ShuttleBridge.ahk globals out of sync with src/ahk.rs");
         // Every name the script fires is a valid trigger, and the trigger list matches.
         let names: Vec<&str> = header.split('"').skip(1).step_by(2).collect();
         assert_eq!(names.len(), 5 + 5 + 14);
@@ -906,9 +891,7 @@ code=Code.exe
         assert_eq!((parts[10].as_str(), parts[23].as_str()), ("shuttle:ringR1", "shuttle:ringL7"));
         assert!(shuttle_has_held("shuttle:b1") && shuttle_has_held("shuttle:ringL3"));
         assert!(!shuttle_has_held("shuttle:jogR") && !shuttle_has_held("shuttle:ring0") && !shuttle_has_held("F13"));
-        assert!(header.contains("global SHUTTLE_RING_L_POSITIONS := [\"shuttle:ringL1\","));
-        // The script uses only names from the header.
-        let body = include_str!("shuttle_bridge.ahk");
+        // The script body uses only names from the header.
         assert!(!body.contains("\"shuttle:"));
         for var in ["SHUTTLE_BUTTONS", "SHUTTLE_JOG_R", "SHUTTLE_JOG_L", "SHUTTLE_RING_R", "SHUTTLE_RING_L", "SHUTTLE_RING_0",
                     "SHUTTLE_RING_R_POSITIONS", "SHUTTLE_RING_L_POSITIONS"] {

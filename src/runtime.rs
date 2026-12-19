@@ -1,14 +1,17 @@
-//! The AutoHotkey script using the rules file and its ahk-http: status and control.
+//! The AutoHotkey runtime using the rules file and its ahk-http: status and control.
 //!
-//! The script is found by its hidden main window (class `AutoHotkey`, title
-//! `<script path> - AutoHotkey v2...`) and must live next to the rules file,
-//! since ResolveKnob.ahk reads `A_ScriptDir\knob_rules.ini`.
+//! Bundled `runtime/KnobStudio.ahk` receives the rules file path as its first
+//! argument and creates a hidden window titled `knob-studio runtime: <path>`,
+//! so we can match a running AutoHotkey instance to its rules file regardless
+//! of where the script lives. Legacy setups running `main.ahk` next to
+//! `knob_rules.ini` are still detected as a fallback.
 
 use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr;
 use std::time::Duration;
 
@@ -27,8 +30,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const ID_TRAY_RELOADSCRIPT: usize = 65303;
 const ID_TRAY_EXIT: usize = 65307;
 
-/// Script started when none is running.
-pub const DEFAULT_SCRIPT: &str = "main.ahk";
+/// Bundled entry script under `runtime/`.
+pub const BUNDLED_SCRIPT_NAME: &str = "KnobStudio.ahk";
+/// Legacy script next to `knob_rules.ini`.
+pub const LEGACY_SCRIPT: &str = "main.ahk";
+/// Title prefix of hidden marker window created by `runtime/ResolveKnob.ahk`.
+const RUNTIME_WINDOW_PREFIX: &str = "knob-studio runtime: ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Script {
@@ -62,7 +69,7 @@ pub struct Status {
 }
 
 pub fn status(rules_file: &Path, http_port: Option<u16>) -> Status {
-    let script = rules_file.parent().and_then(find_script);
+    let script = find_script(rules_file);
     let (http_v4, http_v6) = match http_port {
         Some(port) => (
             is_ahk_http(SocketAddr::from((Ipv4Addr::LOCALHOST, port))),
@@ -73,50 +80,147 @@ pub fn status(rules_file: &Path, http_port: Option<u16>) -> Status {
     Status { script, http_v4, http_v6 }
 }
 
-/// Runs script with its file association (AutoHotkey).
-pub fn start(script: &Path) -> Result<()> {
+/// Locates bundled `runtime/KnobStudio.ahk` next to executable (Scoop / release zip)
+/// or in the source tree (`cargo run` / local build).
+pub fn bundled_script() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let direct = exe_dir.join("runtime").join(BUNDLED_SCRIPT_NAME);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Some(repo_root) = exe_dir.parent().and_then(Path::parent) {
+            let dev = repo_root.join("runtime").join(BUNDLED_SCRIPT_NAME);
+            if dev.is_file() {
+                return Some(dev);
+            }
+        }
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime").join(BUNDLED_SCRIPT_NAME);
+    manifest.is_file().then_some(manifest)
+}
+
+/// Label of script that `start_for_rules` will launch.
+pub fn start_label() -> &'static str {
+    if bundled_script().is_some() { BUNDLED_SCRIPT_NAME } else { LEGACY_SCRIPT }
+}
+
+/// Starts bundled `KnobStudio.ahk "<rules_file>"`, falling back to legacy `main.ahk`
+/// next to `rules_file` if the bundled runtime is not present.
+pub fn start_for_rules(rules_file: &Path) -> Result<PathBuf> {
+    if let Some(script) = bundled_script() {
+        launch_script(&script, Some(rules_file))?;
+        return Ok(script);
+    }
+    let legacy = rules_file.with_file_name(LEGACY_SCRIPT);
+    launch_script(&legacy, None)?;
+    Ok(legacy)
+}
+
+/// Runs an `.ahk` script via file association, falling back to `AutoHotkey64.exe` / `autohotkey.exe` on PATH.
+fn launch_script(script: &Path, rules_file: Option<&Path>) -> Result<()> {
     if !script.is_file() {
         bail!("{} がありません", script.display());
     }
+    let work_dir = rules_file
+        .and_then(Path::parent)
+        .or_else(|| script.parent())
+        .unwrap_or(Path::new("."));
+
     let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let file = wide(script.as_os_str());
-    let dir = wide(script.parent().unwrap_or(Path::new(".")).as_os_str());
+    let dir = wide(work_dir.as_os_str());
     let verb = wide(OsStr::new("open"));
-    let result = unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), file.as_ptr(), ptr::null(), dir.as_ptr(), SW_SHOWNORMAL) };
-    // Values up to 32 are errors.
-    if result as isize <= 32 {
-        bail!("{} を起動できません（エラー {}）", script.display(), result as isize);
+    let params = rules_file.map(|p| wide(OsStr::new(&format!("\"{}\"", p.display()))));
+    let params_ptr = params.as_ref().map_or(ptr::null(), |v| v.as_ptr());
+
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params_ptr,
+            dir.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize > 32 {
+        return Ok(());
     }
-    Ok(())
+
+    // Fallback when `.ahk` has no Explorer file association (e.g. portable/Scoop CLI install).
+    for exe in ["AutoHotkey64.exe", "autohotkey.exe"] {
+        let mut cmd = Command::new(exe);
+        cmd.arg(script).current_dir(work_dir);
+        if let Some(rules) = rules_file {
+            cmd.arg(rules);
+        }
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
+
+    bail!("{} を起動できません（エラー {}。AutoHotkey v2 が必要です）", script.display(), result as isize);
 }
 
-/// Running script in `dir`, `main.ahk` first if there are several.
-fn find_script(dir: &Path) -> Option<Script> {
-    let mut scripts: Vec<Script> = running_scripts().into_iter()
+/// Finds running AutoHotkey script handling `rules_file`.
+///
+/// First matches the hidden marker window `knob-studio runtime: <rules_file>` by PID
+/// to its `AutoHotkey` main window; if none, falls back to any running script living
+/// in the same directory as `rules_file` (`main.ahk` preferred).
+fn find_script(rules_file: &Path) -> Option<Script> {
+    let (ahk_windows, markers) = enum_ahk_windows();
+
+    if let Some((pid, _)) = markers.into_iter().find(|(_, target)| same_path(target, rules_file))
+        && let Some((_, script)) = ahk_windows.iter().find(|(p, _)| *p == pid)
+    {
+        return Some(script.clone());
+    }
+
+    let dir = rules_file.parent()?;
+    let mut scripts: Vec<Script> = ahk_windows
+        .into_iter()
+        .map(|(_, s)| s)
         .filter(|s| s.path.parent().is_some_and(|p| same_path(p, dir)))
         .collect();
-    scripts.sort_by_key(|s| s.path.file_name() != Some(OsStr::new(DEFAULT_SCRIPT)));
+    scripts.sort_by_key(|s| s.path.file_name() != Some(OsStr::new(LEGACY_SCRIPT)));
     scripts.into_iter().next()
 }
 
-fn running_scripts() -> Vec<Script> {
-    unsafe extern "system" fn add(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let scripts = unsafe { &mut *(lparam as *mut Vec<Script>) };
+fn enum_ahk_windows() -> (Vec<(u32, Script)>, Vec<(u32, PathBuf)>) {
+    type Pair = (Vec<(u32, Script)>, Vec<(u32, PathBuf)>);
+
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let (scripts, markers) = unsafe { &mut *(lparam as *mut Pair) };
         let mut class = [0u16; 32];
-        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        if String::from_utf16_lossy(&class[..len]) == "AutoHotkey" {
-            let mut title = [0u16; 1024];
-            let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) }.max(0) as usize;
-            if let Some((path, _)) = String::from_utf16_lossy(&title[..len]).rsplit_once(" - AutoHotkey") {
-                scripts.push(Script { hwnd: hwnd as isize, path: PathBuf::from(path) });
+        let clen = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+        let class_name = String::from_utf16_lossy(&class[..clen]);
+
+        let mut title = [0u16; 1024];
+        let tlen = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) }.max(0) as usize;
+        if tlen == 0 {
+            return 1;
+        }
+        let title_str = String::from_utf16_lossy(&title[..tlen]);
+
+        if class_name == "AutoHotkey" {
+            if let Some((path, _)) = title_str.rsplit_once(" - AutoHotkey") {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                scripts.push((pid, Script { hwnd: hwnd as isize, path: PathBuf::from(path) }));
             }
+        } else if let Some(rules_path) = title_str.strip_prefix(RUNTIME_WINDOW_PREFIX) {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            markers.push((pid, PathBuf::from(rules_path)));
         }
         1
     }
 
-    let mut scripts = Vec::new();
-    unsafe { EnumWindows(Some(add), &mut scripts as *mut Vec<Script> as LPARAM) };
-    scripts
+    let mut pair: Pair = (Vec::new(), Vec::new());
+    unsafe { EnumWindows(Some(visit), &mut pair as *mut Pair as LPARAM) };
+    pair
 }
 
 /// Executable names of visible titled windows, for picking apps of rules.
@@ -186,5 +290,11 @@ mod tests {
         assert!(same_path(Path::new(r"C:\Users\nomu\ahk"), Path::new(r"c:\users\NOMU\ahk\")));
         assert!(same_path(Path::new("C:/Users/nomu/ahk"), Path::new(r"C:\Users\nomu\ahk")));
         assert!(!same_path(Path::new(r"C:\Users\nomu\ahk"), Path::new(r"C:\Users\nomu\ahk2")));
+    }
+
+    #[test]
+    fn bundled_runtime_exists_in_repo() {
+        let script = bundled_script().expect("runtime/KnobStudio.ahk should exist");
+        assert!(script.ends_with(r"runtime\KnobStudio.ahk"));
     }
 }

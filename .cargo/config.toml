@@ -1,4 +1,0 @@
-# The ch57x-keyboard-tool repository is private: fetch it with the git CLI so
-# that the user's git credentials are used.
-[net]
-git-fetch-with-cli = true

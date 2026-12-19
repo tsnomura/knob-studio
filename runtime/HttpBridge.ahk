@@ -16,18 +16,12 @@
 ; 答えるので、Bonjour に付いている dns-sd.exe で別名を登録する（<PC名> と同じ名前は衝突する）。
 ; 登録は dns-sd.exe が動いている間だけ有効で、ahk-http と一緒に起動・終了させる。
 ;
-; 受け口は ahk-http.exe（knob-studio に同梱、PATH に置く）。このスクリプトが起動・終了させ、
+; 受け口は ahk-http.exe（knob-studio に同梱、または PATH に置く）。このスクリプトが起動・終了させ、
 ; アクション名を WM_COPYDATA で受け取る。コンテキスト（今のカーソル）とアプリ（アクティブウィンドウ）は
 ; 通常のルールと同じく決まる。[Rules.<アプリ名>] や [Default] にも書ける。
 ;
-; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / RULES / HELD / VIRTUAL_DOWN /
-; HandleTrigger / HandleTriggerUp を使う。
-; ResolveKnob.ahk の LoadRules では、http: のトリガーをホットキーにしないこと:
-;       triggers[key] := true
-;   を
-;       if InStr(key, "http:") != 1
-;           triggers[key] := true
-;   にする。
+; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / RULES_DIR / RULES / HELD /
+; VIRTUAL_DOWN / HandleTrigger / HandleTriggerUp を使う。
 
 ; ahk-http.exe はこのタイトルのウィンドウを探す
 global httpGui := Gui(, "ahk-http bridge")
@@ -46,6 +40,15 @@ OnMessage(0x4A, OnHttpCopyData)
 StartHttpServer()
 OnExit(StopHttpServer)
 
+FindAhkHttpExe()
+{
+    SplitPath(A_LineFile, , &runtimeDir)
+    for candidate in [runtimeDir "\..\ahk-http.exe", runtimeDir "\ahk-http.exe"]
+        if FileExist(candidate)
+            return candidate
+    return "ahk-http.exe"
+}
+
 StartHttpServer()
 {
     global httpPid, mdnsPid
@@ -58,8 +61,9 @@ StartHttpServer()
 
     if IniRead(RULES_FILE, "Http", "Token", "") = ""
         return
+    workDir := IsSet(RULES_DIR) ? RULES_DIR : A_ScriptDir
     try
-        Run('ahk-http.exe "' RULES_FILE '"', A_ScriptDir, "Hide", &httpPid)
+        Run('"' FindAhkHttpExe() '" "' RULES_FILE '"', workDir, "Hide", &httpPid)
     catch as e
         TrayTip("ahk-http.exe を起動できません", e.Message)
 

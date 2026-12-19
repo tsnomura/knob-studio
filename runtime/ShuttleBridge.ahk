@@ -1,3 +1,16 @@
+#Requires AutoHotkey v2
+
+; トリガー名の定義は src/ahk.rs と一致していることを cargo test で検証する。
+
+global SHUTTLE_BUTTONS := ["shuttle:b1", "shuttle:b2", "shuttle:b3", "shuttle:b4", "shuttle:b5"]
+global SHUTTLE_JOG_R := "shuttle:jogR"
+global SHUTTLE_JOG_L := "shuttle:jogL"
+global SHUTTLE_RING_R := "shuttle:ringR"
+global SHUTTLE_RING_L := "shuttle:ringL"
+global SHUTTLE_RING_0 := "shuttle:ring0"
+global SHUTTLE_RING_R_POSITIONS := ["shuttle:ringR1", "shuttle:ringR2", "shuttle:ringR3", "shuttle:ringR4", "shuttle:ringR5", "shuttle:ringR6", "shuttle:ringR7"]
+global SHUTTLE_RING_L_POSITIONS := ["shuttle:ringL1", "shuttle:ringL2", "shuttle:ringL3", "shuttle:ringL4", "shuttle:ringL5", "shuttle:ringL6", "shuttle:ringL7"]
+
 ; Contour ShuttleXpress（VID 0B33 / PID 0020）の操作を、knob_rules.ini のトリガーとして実行する。
 ; Raw Input で直接読むので、純正ソフト（Contour Multimedia Controller）は入れない。
 ;
@@ -19,7 +32,6 @@
 ; その組み合わせのルールにだけ使う（ボタン＋リングでトリム、リングだけで再生、のように分けられる）。
 ; ring0 は止めるのに使うので常に送る。
 ;
-; トリガー名（SHUTTLE_BUTTONS など）は、knob-studio がこのファイルを書き出すときに先頭に書く。
 ; ResolveKnob.ahk の後に #Include する。ResolveKnob.ahk の RULES_FILE / HELD / VIRTUAL_DOWN /
 ; HandleTrigger / HandleTriggerUp を使う。
 ;
