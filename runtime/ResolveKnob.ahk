@@ -47,8 +47,37 @@ ResolveFullPath(path)
     return StrGet(buf, "UTF-16")
 }
 
+ReadSavedRulesPath()
+{
+    settings := A_AppData "\knob-studio\settings.txt"
+    if !FileExist(settings)
+        return ""
+    try
+        text := FileRead(settings, "UTF-8")
+    catch
+        return ""
+    for line in StrSplit(text, "`n", "`r")
+    {
+        line := Trim(line, " `t`u{FEFF}")
+        if RegExMatch(line, "i)^ahk_rules\s*=\s*(.+)$", &m)
+        {
+            p := Trim(m[1])
+            if p != "" && FileExist(p)
+                return p
+        }
+    }
+    return ""
+}
+
 if !IsSet(RULES_FILE)
-    global RULES_FILE := A_Args.Length >= 1 ? A_Args[1] : A_ScriptDir "\knob_rules.ini"
+{
+    if A_Args.Length >= 1
+        global RULES_FILE := A_Args[1]
+    else if (saved := ReadSavedRulesPath()) != ""
+        global RULES_FILE := saved
+    else
+        global RULES_FILE := A_ScriptDir "\knob_rules.ini"
+}
 RULES_FILE := ResolveFullPath(RULES_FILE)
 global RULES_DIR := ""
 SplitPath(RULES_FILE, , &RULES_DIR)

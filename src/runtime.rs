@@ -118,7 +118,30 @@ pub fn start_for_rules(rules_file: &Path) -> Result<PathBuf> {
     Ok(legacy)
 }
 
-/// Runs an `.ahk` script via file association, falling back to `AutoHotkey64.exe` / `autohotkey.exe` on PATH.
+/// Candidate AutoHotkey v2 executables in priority order.
+///
+/// Launching `AutoHotkey64.exe` directly ensures command-line arguments such as
+/// the `knob_rules.ini` path are preserved (unlike `ShellExecuteW`, which drops
+/// `lpParameters` when opening a document association).
+fn find_ahk_v2_candidates() -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from("AutoHotkey64.exe")];
+    if let Some(scoop) = std::env::var_os("SCOOP") {
+        candidates.push(PathBuf::from(scoop).join(r"apps\autohotkey\current\v2\AutoHotkey64.exe"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(profile).join(r"scoop\apps\autohotkey\current\v2\AutoHotkey64.exe"));
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files\AutoHotkey\AutoHotkey64.exe"));
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join(r"Programs\AutoHotkey\v2\AutoHotkey64.exe"));
+    }
+    candidates.push(PathBuf::from("AutoHotkey32.exe"));
+    candidates
+}
+
+/// Runs an `.ahk` script with AutoHotkey v2 directly so arguments are preserved,
+/// falling back to the `.ahk` file association only if no executable is found.
 fn launch_script(script: &Path, rules_file: Option<&Path>) -> Result<()> {
     if !script.is_file() {
         bail!("{} がありません", script.display());
@@ -127,6 +150,20 @@ fn launch_script(script: &Path, rules_file: Option<&Path>) -> Result<()> {
         .and_then(Path::parent)
         .or_else(|| script.parent())
         .unwrap_or(Path::new("."));
+
+    for exe in find_ahk_v2_candidates() {
+        if exe.components().count() > 1 && !exe.is_file() {
+            continue;
+        }
+        let mut cmd = Command::new(&exe);
+        cmd.arg(script).current_dir(work_dir);
+        if let Some(rules) = rules_file {
+            cmd.arg(rules);
+        }
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
 
     let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let file = wide(script.as_os_str());
@@ -147,18 +184,6 @@ fn launch_script(script: &Path, rules_file: Option<&Path>) -> Result<()> {
     };
     if result as isize > 32 {
         return Ok(());
-    }
-
-    // Fallback when `.ahk` has no Explorer file association (e.g. portable/Scoop CLI install).
-    for exe in ["AutoHotkey64.exe", "autohotkey.exe"] {
-        let mut cmd = Command::new(exe);
-        cmd.arg(script).current_dir(work_dir);
-        if let Some(rules) = rules_file {
-            cmd.arg(rules);
-        }
-        if cmd.spawn().is_ok() {
-            return Ok(());
-        }
     }
 
     bail!("{} を起動できません（エラー {}。AutoHotkey v2 が必要です）", script.display(), result as isize);
@@ -296,5 +321,15 @@ mod tests {
     fn bundled_runtime_exists_in_repo() {
         let script = bundled_script().expect("runtime/KnobStudio.ahk should exist");
         assert!(script.ends_with(r"runtime\KnobStudio.ahk"));
+    }
+
+    #[test]
+    fn ahk_v2_candidates_include_scoop_path() {
+        let candidates = find_ahk_v2_candidates();
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let expected = PathBuf::from(profile).join(r"scoop\apps\autohotkey\current\v2\AutoHotkey64.exe");
+            assert!(candidates.contains(&expected), "{candidates:?}");
+        }
+        assert_eq!(candidates.first().map(PathBuf::as_path), Some(Path::new("AutoHotkey64.exe")));
     }
 }
