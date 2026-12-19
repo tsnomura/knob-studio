@@ -261,7 +261,8 @@ fn refresh(ui: &AppWindow, app: &App, update_fields: bool) {
     let (rows, cols) = keymap.display_dims();
     let layer = &keymap.layers[keymap.layer];
 
-    ui.set_file_name(keymap.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
+    let display_path = app.ahk.as_ref().map(|d| d.path.as_path()).or(keymap.path.as_deref());
+    ui.set_file_name(display_path.and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into());
     ui.set_dirty(keymap.dirty);
     let model_index = MODELS.iter().position(|m| *m == keymap.model).unwrap_or(0);
     ui.set_model_index(model_index as i32);
@@ -557,15 +558,106 @@ fn load_mapping(path: &Path) -> Result<Config> {
     ch57x_keyboard_tool::load_config(BufReader::new(file))
 }
 
-fn save_mapping(app: &mut App, path: PathBuf) -> Result<(), String> {
+fn ini_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("Knob Studio 設定", &["ini"])
+}
+
+fn validate_ahk(rules: &AhkRules) -> Vec<String> {
+    (0..rules.apps.len())
+        .filter_map(|a| rules.app_error(a).map(|e| format!("アプリ {}: {e}", rules.apps[a].name)))
+        .chain((0..rules.block_count()).flat_map(|b| {
+            let block = rules.block_at(b);
+            let label = match block {
+                Block::Global => "グローバル".to_string(),
+                Block::App(a) => rules.apps[a].name.clone(),
+                Block::Default => "デフォルト".to_string(),
+            };
+            rules.block(block).iter().enumerate()
+                .filter_map(move |(i, r)| r.error().map(|e| format!("{label} のルール {}: {e}", i + 1)))
+        }))
+        .collect()
+}
+
+fn save_all(ui: &AppWindow, app: &mut App, save_as_path: Option<PathBuf>) {
+    if let Err(e) = app.keymap.to_config() {
+        ui.set_status(format!("保存できません（キーマップ）: {}", e.replace('\n', " / ")).into());
+        return;
+    }
+    if let Some(doc) = &app.ahk {
+        let errors = validate_ahk(&doc.rules);
+        if !errors.is_empty() {
+            ui.set_status(format!("保存できません: {}", errors.join(" / ")).into());
+            return;
+        }
+    }
+    let path = match save_as_path {
+        Some(p) => p,
+        None => match app.ahk.as_ref().map(|d| d.path.clone()) {
+            Some(p) => p,
+            None => {
+                let Some(p) = ini_dialog().set_file_name("knob_rules.ini").save_file() else { return };
+                p
+            }
+        },
+    };
+    let keymap_data = app.keymap.to_ini();
+    let result = match &mut app.ahk {
+        Some(doc) if doc.path == path => {
+            doc.rules.keymap = Some(keymap_data);
+            doc.save()
+        }
+        Some(doc) => {
+            doc.path = path.clone();
+            doc.rules.keymap = Some(keymap_data);
+            doc.save()
+        }
+        None => {
+            let mut rules = if path.exists() {
+                match AhkRules::load(&path) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        ui.set_status(format!("保存できません: {e:#}").into());
+                        return;
+                    }
+                }
+            } else {
+                AhkRules::default()
+            };
+            rules.keymap = Some(keymap_data);
+            let mut doc = AhkDoc {
+                saved_http_port: http_port_of(&rules),
+                mtime: ahk::modified_time(&path),
+                path: path.clone(),
+                rules,
+                dirty: true,
+                deleted_cursors: HashSet::new(),
+                warned_external_change: false,
+            };
+            let res = doc.save();
+            if res.is_ok() {
+                app.ahk = Some(doc);
+            }
+            res
+        }
+    };
+    match result {
+        Ok(merged) => {
+            app.keymap.dirty = false;
+            app.keymap.path = None;
+            app.settings.ahk_rules_path = Some(path.clone());
+            app.settings.mapping_path = None;
+            app.settings.save();
+            let note = if merged > 0 { format!("（AHK が登録したカーソル {merged} 件を取り込みました）") } else { String::new() };
+            ui.set_status(format!("{} に保存しました（キーマップ＋AHKルール）。AHK は自動で再読み込みします。{note}", path.display()).into());
+        }
+        Err(e) => ui.set_status(format!("保存できません: {e:#}").into()),
+    }
+}
+
+fn save_mapping_export(app: &App, path: &Path) -> Result<(), String> {
     let config = app.keymap.to_config()?;
-    std::fs::write(&path, config.to_yaml("Saved with knob-studio."))
-        .map_err(|e| format!("保存できません: {e}"))?;
-    app.keymap.path = Some(path.clone());
-    app.keymap.dirty = false;
-    app.settings.mapping_path = Some(path);
-    app.settings.save();
-    Ok(())
+    std::fs::write(path, config.to_yaml("Saved with knob-studio."))
+        .map_err(|e| format!("保存できません: {e}"))
 }
 
 fn yaml_dialog() -> rfd::FileDialog {
@@ -635,22 +727,48 @@ fn main() -> Result<()> {
     // Open file given on command line, or the one used last time.
     {
         let mut app = state.lock().unwrap();
-        let mapping = std::env::args_os().nth(1).map(PathBuf::from)
-            .or_else(|| settings.mapping_path.clone().filter(|p| p.exists()));
-        if let Some(path) = mapping {
+        let arg = std::env::args_os().nth(1).map(PathBuf::from);
+        let is_yaml = |p: &Path| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+        };
+        let (cli_yaml, cli_ini) = match arg {
+            Some(p) if is_yaml(&p) => (Some(p), None),
+            Some(p) => (None, Some(p)),
+            None => (None, None),
+        };
+        let ini_path = cli_ini.or_else(|| settings.ahk_rules_path.clone().filter(|p| p.exists()));
+        if let Some(path) = ini_path {
+            match AhkDoc::load(path.clone()) {
+                Ok(doc) => {
+                    if let Some(km) = &doc.rules.keymap {
+                        app.keymap = Keymap::from_ini(km);
+                    }
+                    app.settings.ahk_rules_path = Some(path);
+                    app.settings.save();
+                    app.ahk = Some(doc);
+                }
+                Err(e) => app.add_log(format!("{e:#}")),
+            }
+        }
+        if let Some(path) = cli_yaml {
+            match load_mapping(&path) {
+                Ok(config) => {
+                    app.keymap = Keymap::from_config(config, path);
+                    app.keymap.dirty = true;
+                    app.add_log("YAML からキーマップを読み込みました。保存すると設定ファイルに統合されます。".into());
+                }
+                Err(e) => app.add_log(format!("{e:#}")),
+            }
+        } else if app.ahk.as_ref().is_none_or(|d| d.rules.keymap.is_none())
+            && let Some(path) = settings.mapping_path.clone().filter(|p| p.exists())
+        {
             match load_mapping(&path) {
                 Ok(config) => {
                     app.keymap = Keymap::from_config(config, path.clone());
-                    app.settings.mapping_path = Some(path);
-                    app.settings.save();
+                    app.keymap.dirty = true;
+                    app.add_log(format!("従来の {} からキーマップを読み込みました。保存すると knob_rules.ini に統合されます。", path.display()));
                 }
                 Err(e) => app.add_log(format!("{}: {e:#}", path.display())),
-            }
-        }
-        if let Some(path) = settings.ahk_rules_path.clone().filter(|p| p.exists()) {
-            match AhkDoc::load(path) {
-                Ok(doc) => app.ahk = Some(doc),
-                Err(e) => app.add_log(format!("{e:#}")),
             }
         }
     }
@@ -676,69 +794,59 @@ fn main() -> Result<()> {
     }
 
     ui.on_new_file(with_app!(|ui, app| {
-        if app.keymap.dirty && !confirm_discard("割り当て") {
+        if app.keymap.dirty && !confirm_discard("キーマップ") {
             return;
         }
         app.keymap = Keymap::new();
+        app.keymap.dirty = true;
         app.selected = None;
-        ui.set_status("新しい割り当てを作りました。".into());
+        ui.set_status("キーマップを初期化しました。保存すると設定ファイルに反映されます。".into());
         refresh(&ui, app, true);
     }));
 
     ui.on_open_file(with_app!(|ui, app| {
-        if app.keymap.dirty && !confirm_discard("割り当て") {
+        if app.keymap.dirty && !confirm_discard("キーマップ") {
             return;
         }
         let Some(path) = yaml_dialog().pick_file() else { return };
         match load_mapping(&path) {
             Ok(config) => {
                 app.keymap = Keymap::from_config(config, path.clone());
+                app.keymap.dirty = true;
                 app.selected = None;
-                app.settings.mapping_path = Some(path.clone());
-                app.settings.save();
-                ui.set_status(format!("{} を開きました。", path.display()).into());
+                ui.set_status(format!("YAML ({}) からキーマップを読み込みました。保存すると設定ファイルに反映されます。", path.display()).into());
             }
             Err(e) => ui.set_status(format!("開けません: {e:#}").into()),
         }
         refresh(&ui, app, true);
     }));
 
-    let save_as = with_app!(|ui, app| {
+    let save_yaml_export = with_app!(|ui, app| {
         let mut dialog = yaml_dialog().set_file_name("mapping.yaml");
-        if let Some(dir) = app.keymap.path.as_deref().and_then(Path::parent) {
+        if let Some(dir) = app.ahk.as_ref().and_then(|d| d.path.parent()).or_else(|| app.keymap.path.as_deref().and_then(Path::parent)) {
             dialog = dialog.set_directory(dir);
         }
         let Some(path) = dialog.save_file() else { return };
-        match save_mapping(app, path.clone()) {
-            Ok(()) => ui.set_status(format!("{} に保存しました。", path.display()).into()),
-            Err(e) => ui.set_status(format!("保存できません: {e}").into()),
+        match save_mapping_export(app, &path) {
+            Ok(()) => ui.set_status(format!("キーマップを {} に書き出しました。", path.display()).into()),
+            Err(e) => ui.set_status(format!("書き出せません: {e}").into()),
         }
         refresh(&ui, app, false);
     });
-    ui.on_save_file_as(save_as.clone());
+    ui.on_save_file_as(save_yaml_export);
 
-    ui.on_save_file({
-        let (weak, state) = (weak.clone(), state.clone());
-        move || {
-            let ui = weak.unwrap();
-            let path = state.lock().unwrap().keymap.path.clone();
-            let Some(path) = path else { return save_as() };
-            let mut app = state.lock().unwrap();
-            match save_mapping(&mut app, path.clone()) {
-                Ok(()) => ui.set_status(format!("{} に保存しました。", path.display()).into()),
-                Err(e) => ui.set_status(format!("保存できません: {e}").into()),
-            }
-            refresh(&ui, &app, false);
-        }
-    });
+    ui.on_save_file(with_app!(|ui, app| {
+        save_all(&ui, app, None);
+        refresh(&ui, app, true);
+    }));
 
     // Asks about unsaved changes and quits if allowed.
     let try_quit = {
         let state = state.clone();
         move || {
             let app = state.lock().unwrap();
-            let ok = (!app.keymap.dirty || confirm_discard("割り当て"))
-                && (!app.ahk.as_ref().is_some_and(|d| d.dirty) || confirm_discard("AHK ルール"));
+            let dirty = app.keymap.dirty || app.ahk.as_ref().is_some_and(|d| d.dirty);
+            let ok = !dirty || confirm_discard("設定");
             if ok {
                 let _ = slint::quit_event_loop();
             }
@@ -997,16 +1105,20 @@ fn main() -> Result<()> {
     // AHK rules
 
     ui.on_ahk_open(with_app!(|ui, app| {
-        if app.ahk.as_ref().is_some_and(|d| d.dirty) && !confirm_discard("AHK ルール") {
+        if (app.keymap.dirty || app.ahk.as_ref().is_some_and(|d| d.dirty)) && !confirm_discard("設定") {
             return;
         }
-        let mut dialog = rfd::FileDialog::new().add_filter("AHK ルール", &["ini"]).set_file_name("knob_rules.ini");
+        let mut dialog = ini_dialog().set_file_name("knob_rules.ini");
         if let Some(dir) = app.ahk.as_ref().and_then(|d| d.path.parent()) {
             dialog = dialog.set_directory(dir);
         }
         let Some(path) = dialog.pick_file() else { return };
         match AhkDoc::load(path.clone()) {
             Ok(doc) => {
+                if let Some(km) = &doc.rules.keymap {
+                    app.keymap = Keymap::from_ini(km);
+                    app.selected = None;
+                }
                 app.ahk = Some(doc);
                 app.select_block(0);
                 app.settings.ahk_rules_path = Some(path.clone());
@@ -1019,45 +1131,34 @@ fn main() -> Result<()> {
     }));
 
     ui.on_ahk_save(with_app!(|ui, app| {
-        let Some(doc) = &mut app.ahk else { return };
-        let rules = &doc.rules;
-        let errors: Vec<String> = (0..rules.apps.len())
-            .filter_map(|a| rules.app_error(a).map(|e| format!("アプリ {}: {e}", rules.apps[a].name)))
-            .chain((0..rules.block_count()).flat_map(|b| {
-                let block = rules.block_at(b);
-                let label = match block {
-                    Block::Global => "グローバル".to_string(),
-                    Block::App(a) => rules.apps[a].name.clone(),
-                    Block::Default => "デフォルト".to_string(),
-                };
-                rules.block(block).iter().enumerate()
-                    .filter_map(move |(i, r)| r.error().map(|e| format!("{label} のルール {}: {e}", i + 1)))
-            }))
-            .collect();
-        if !errors.is_empty() {
-            ui.set_status(format!("保存できません: {}", errors.join(" / ")).into());
-            return;
+        save_all(&ui, app, None);
+        refresh(&ui, app, true);
+    }));
+
+    ui.on_ahk_save_as(with_app!(|ui, app| {
+        let mut dialog = ini_dialog().set_file_name("knob_rules.ini");
+        if let Some(dir) = app.ahk.as_ref().and_then(|d| d.path.parent()) {
+            dialog = dialog.set_directory(dir);
         }
-        match doc.save() {
-            Ok(merged) => {
-                let note = if merged > 0 { format!("（AHK が登録したカーソル {merged} 件を取り込みました）") } else { String::new() };
-                ui.set_status(format!("AHK ルールを保存しました。AHK は自動で再読み込みします。{note}").into());
-            }
-            Err(e) => ui.set_status(format!("保存できません: {e:#}").into()),
-        }
+        let Some(path) = dialog.save_file() else { return };
+        save_all(&ui, app, Some(path));
         refresh(&ui, app, true);
     }));
 
     ui.on_ahk_reload(with_app!(|ui, app| {
         let Some(path) = app.ahk.as_ref().map(|d| d.path.clone()) else { return };
-        if app.ahk.as_ref().is_some_and(|d| d.dirty) && !confirm_discard("AHK ルール") {
+        if (app.keymap.dirty || app.ahk.as_ref().is_some_and(|d| d.dirty)) && !confirm_discard("設定") {
             return;
         }
         match AhkDoc::load(path) {
             Ok(doc) => {
+                if let Some(km) = &doc.rules.keymap {
+                    app.keymap = Keymap::from_ini(km);
+                    app.selected = None;
+                }
                 app.ahk = Some(doc);
                 app.select_block(app.selected_block);
-                ui.set_status("AHK ルールを再読み込みしました。".into());
+                ui.set_status("設定ファイルを再読み込みしました。".into());
             }
             Err(e) => ui.set_status(format!("{e:#}").into()),
         }
@@ -1288,20 +1389,23 @@ fn main() -> Result<()> {
         if !doc.changed_on_disk() {
             return;
         }
-        if doc.dirty {
+        if doc.dirty || app.keymap.dirty {
             if !doc.warned_external_change {
                 doc.warned_external_change = true;
-                ui.set_status("AHK ルールファイルが外部で変更されました。保存すると、追加されたカーソルは取り込まれます。".into());
+                ui.set_status("設定ファイルが外部で変更されました。保存すると、追加されたカーソルは取り込まれます。".into());
             }
             return;
         }
         match AhkDoc::load(doc.path.clone()) {
             Ok(new_doc) => {
+                if let Some(km) = &new_doc.rules.keymap {
+                    app.keymap = Keymap::from_ini(km);
+                }
                 *doc = new_doc;
                 if app.selected_block >= doc.rules.block_count() {
                     app.select_block(app.selected_block);
                 }
-                app.add_log("ahk: ルールファイルの変更を読み込みました".into());
+                app.add_log("ahk: 設定ファイルの変更を読み込みました".into());
                 refresh(&ui, app, true);
             }
             Err(e) => app.add_log(format!("ahk: {e:#}")),

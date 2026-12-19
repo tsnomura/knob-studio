@@ -2,8 +2,8 @@
 
 Slint GUI and bundled AutoHotkey v2 runtime for a ch57x mini keyboard (3 buttons + 1 knob, VID 1189 / PID 8890) and Contour ShuttleXpress:
 
-- edit the key mapping, open/save YAML, upload it to the keyboard, capture keys
-- edit the AutoHotkey knob rules (`knob_rules.ini`) executed by the bundled `runtime/KnobStudio.ahk`
+- edit the ch57x key mapping and AutoHotkey knob rules together in a single `knob_rules.ini` (`[Keymap]` section, ignored by AHK), upload keymaps to the keyboard, capture keys
+- import/export keymaps as YAML for `ch57x-keyboard-tool` CLI compatibility
 - show whether the AutoHotkey runtime for the opened `knob_rules.ini` and its `ahk-http` bridge are running; start, reload or stop it
 
 Split out of [`tsnomura/ch57x-keyboard-tool`](https://github.com/tsnomura/ch57x-keyboard-tool) (branch `windows-hid-capture`).
@@ -30,7 +30,8 @@ The package bundles:
 cargo install --locked --path .
 ```
 
-Settings (last opened files): `%APPDATA%\knob-studio\settings.txt`.
+Settings (last opened file): `%APPDATA%\knob-studio\settings.txt`.
+The Mini Keyboard keymap is stored in the `[Keymap]` section of `knob_rules.ini` (ignored by AutoHotkey). Legacy YAML files can still be imported/exported from the **ファイル** menu.
 
 ## Running the AutoHotkey runtime
 

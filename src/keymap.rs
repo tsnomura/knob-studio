@@ -141,6 +141,45 @@ impl Keymap {
         keymap
     }
 
+    pub fn from_ini(data: &crate::ahk::KeymapData) -> Self {
+        let mut keymap = Self::new();
+        keymap.path = None;
+        keymap.model = data.model.as_deref().and_then(|s| s.parse::<KeyboardModel>().ok());
+        keymap.orientation = match data.orientation.to_ascii_lowercase().as_str() {
+            "upsidedown" => Orientation::UpsideDown,
+            "clockwise" => Orientation::Clockwise,
+            "counterclockwise" => Orientation::CounterClockwise,
+            _ => Orientation::Normal,
+        };
+        keymap.layers = data.layers.iter().map(|l| LayerText {
+            buttons: l.buttons.clone(),
+            knobs: l.knobs.clone(),
+        }).collect();
+        if keymap.layers.is_empty() {
+            keymap.layers.push(LayerText::default());
+        }
+        let rows = data.rows.max(1);
+        let cols = data.columns.max(1);
+        let layers = keymap.layers.len().max(1) as u8;
+        keymap.resize(rows, cols, data.knobs, layers);
+        keymap.dirty = false;
+        keymap
+    }
+
+    pub fn to_ini(&self) -> crate::ahk::KeymapData {
+        crate::ahk::KeymapData {
+            model: self.model.map(|m| m.to_string()),
+            orientation: self.orientation.as_str().to_string(),
+            rows: self.rows,
+            columns: self.columns,
+            knobs: self.knobs,
+            layers: self.layers.iter().map(|l| crate::ahk::KeymapLayerData {
+                buttons: l.buttons.clone(),
+                knobs: l.knobs.clone(),
+            }).collect(),
+        }
+    }
+
     pub fn to_config(&self) -> Result<Config, String> {
         let (_, cols) = self.display_dims();
         let mut errors = vec![];
@@ -279,5 +318,28 @@ mod tests {
         assert_eq!(keymap.display_dims(), (3, 1));
         assert_eq!(keymap.layers[0].buttons, ["ctrl", "", "shift"]);
         keymap.to_config().unwrap();
+    }
+
+    #[test]
+    fn ini_round_trip() {
+        let mut keymap = Keymap::from_config(config(YAML), PathBuf::from("x.yaml"));
+        keymap.orientation = Orientation::Clockwise;
+        keymap.resize(1, 3, 1, 2);
+        *keymap.slot(SlotRef::Button(1)) = "a,b".to_string();
+        keymap.layers[1].buttons = vec!["f13".into(), "".into(), "f15".into()];
+        keymap.layers[1].knobs = vec![["previous".into(), "stop".into(), "next".into()]];
+
+        let data = keymap.to_ini();
+        let again = Keymap::from_ini(&data);
+        assert_eq!(again.model, keymap.model);
+        assert_eq!(again.orientation, keymap.orientation);
+        assert_eq!((again.rows, again.columns, again.knobs), (keymap.rows, keymap.columns, keymap.knobs));
+        assert_eq!(again.layers.len(), 2);
+        assert_eq!(again.layers[0].buttons, ["ctrl", "a,b", "shift"]);
+        assert_eq!(again.layers[0].knobs[0], ["previous", "click(left)", "next"]);
+        assert_eq!(again.layers[1].buttons, ["f13", "", "f15"]);
+        assert_eq!(again.layers[1].knobs[0], ["previous", "stop", "next"]);
+        assert!(!again.dirty);
+        assert!(again.path.is_none());
     }
 }

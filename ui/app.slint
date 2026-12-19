@@ -838,7 +838,7 @@ component PartInspector inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Knob Studio" + (file-name == "" ? "" : " — " + file-name) + (dirty ? " *" : "");
+    title: "Knob Studio" + (file-name == "" ? "" : " — " + file-name) + ((dirty || ahk-dirty) ? " *" : "");
     icon: @image-url("icon.svg");
     preferred-width: 1120px;
     preferred-height: 640px;
@@ -986,6 +986,7 @@ export component AppWindow inherits Window {
 
     callback ahk-open();
     callback ahk-save();
+    callback ahk-save-as();
     callback ahk-reload();
     callback ahk-settings-edited();
     callback http-new-token();
@@ -1024,10 +1025,14 @@ export component AppWindow inherits Window {
     MenuBar {
         Menu {
             title: "ファイル";
-            MenuItem { title: "新規"; enabled: !root.busy; activated => { root.new-file(); } }
-            MenuItem { title: "開く..."; enabled: !root.busy; activated => { root.open-file(); } }
-            MenuItem { title: "保存"; enabled: !root.busy; activated => { root.save-file(); } }
-            MenuItem { title: "名前を付けて保存..."; enabled: !root.busy; activated => { root.save-file-as(); } }
+            MenuItem { title: "設定ファイルを開く..."; enabled: !root.busy; activated => { root.ahk-open(); } }
+            MenuItem { title: "保存"; enabled: !root.busy; activated => { root.ahk-save(); } }
+            MenuItem { title: "名前を付けて保存..."; enabled: !root.busy; activated => { root.ahk-save-as(); } }
+            MenuItem { title: "再読み込み"; enabled: !root.busy && root.ahk-path != ""; activated => { root.ahk-reload(); } }
+            MenuSeparator {}
+            MenuItem { title: "YAML からキーマップを読み込む..."; enabled: !root.busy; activated => { root.open-file(); } }
+            MenuItem { title: "キーマップを YAML に書き出す..."; enabled: !root.busy; activated => { root.save-file-as(); } }
+            MenuItem { title: "キーマップを初期化"; enabled: !root.busy; activated => { root.new-file(); } }
             MenuSeparator {}
             MenuItem { title: "終了"; activated => { root.quit(); } }
         }
@@ -1037,12 +1042,6 @@ export component AppWindow inherits Window {
             MenuItem { title: "キャプチャ（このレイヤー）"; enabled: !root.busy; activated => { root.tab = 0; root.start-capture(); sink.focus(); } }
             MenuSeparator {}
             MenuItem { title: "構成..."; enabled: !root.busy; activated => { root.show-layout-dialog = true; } }
-        }
-        Menu {
-            title: "AHK";
-            MenuItem { title: "ルールファイルを開く..."; enabled: !root.busy; activated => { root.ahk-open(); } }
-            MenuItem { title: "ルールを保存"; enabled: !root.busy && root.ahk-path != ""; activated => { root.ahk-save(); } }
-            MenuItem { title: "再読み込み"; enabled: !root.busy && root.ahk-path != ""; activated => { root.ahk-reload(); } }
         }
         Menu {
             title: "表示";
@@ -1075,12 +1074,12 @@ export component AppWindow inherits Window {
                 padding-left: 4px;
                 spacing: 0px;
                 alignment: start;
-                // Buttons act on document of current tab.
+                // Unified file buttons across all tabs
+                ToolBtn { glyph: Icons.open; hint: "設定ファイルを開く（knob_rules.ini）"; enabled: !root.busy; clicked => { root.ahk-open(); } }
+                ToolBtn { glyph: Icons.save; hint: "設定を保存（キーマップ＋AHKルール）"; enabled: !root.busy; clicked => { root.ahk-save(); } }
+                ToolBtn { glyph: Icons.refresh; hint: "設定ファイルを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
                 if root.tab == 0: HorizontalLayout {
                     spacing: 0px;
-                    ToolBtn { glyph: Icons.new; hint: "新しい割り当て"; enabled: !root.busy; clicked => { root.new-file(); } }
-                    ToolBtn { glyph: Icons.open; hint: "割り当てファイルを開く"; enabled: !root.busy; clicked => { root.open-file(); } }
-                    ToolBtn { glyph: Icons.save; hint: "割り当てファイルを保存"; enabled: !root.busy; clicked => { root.save-file(); } }
                     ToolSep {}
                     ToolBtn { glyph: Icons.upload; hint: "キーボードに書き込み"; enabled: !root.busy; clicked => { root.upload(); } }
                     ToolBtn {
@@ -1096,19 +1095,10 @@ export component AppWindow inherits Window {
                 }
                 if root.tab == 1: HorizontalLayout {
                     spacing: 0px;
-                    ToolBtn { glyph: Icons.open; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
-                    ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
-                    ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
                     ToolSep {}
                     ToolBtn { glyph: Icons.add; hint: "ルールを追加"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.rule-add(); } }
                     ToolBtn { glyph: Icons.copy; hint: "選択したルールを複製"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-duplicate(); } }
                     ToolBtn { glyph: Icons.delete; hint: "選択したルールを削除"; enabled: !root.busy && root.selected-rule >= 0; clicked => { root.rule-delete(); } }
-                }
-                if root.tab == 2 || root.tab == 3: HorizontalLayout {
-                    spacing: 0px;
-                    ToolBtn { glyph: Icons.open; hint: "AHK ルールファイルを開く"; enabled: !root.busy; clicked => { root.ahk-open(); } }
-                    ToolBtn { glyph: Icons.save; hint: "AHK ルールを保存（ShuttleBridge.ahk も書き出す）"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-save(); } }
-                    ToolBtn { glyph: Icons.refresh; hint: "AHK ルールを再読み込み"; enabled: !root.busy && root.ahk-path != ""; clicked => { root.ahk-reload(); } }
                 }
             }
         }

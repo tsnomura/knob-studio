@@ -312,6 +312,37 @@ pub fn parse_exes(text: &str) -> Vec<String> {
     text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
+/// Plain ch57x keymap stored inside `[Keymap]` of `knob_rules.ini` so
+/// `ahk.rs` stays independent of `keymap.rs` (used directly by `ahk-http`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeymapLayerData {
+    pub buttons: Vec<String>,
+    pub knobs: Vec<[String; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapData {
+    pub model: Option<String>,
+    pub orientation: String,
+    pub rows: u8,
+    pub columns: u8,
+    pub knobs: u8,
+    pub layers: Vec<KeymapLayerData>,
+}
+
+impl Default for KeymapData {
+    fn default() -> Self {
+        Self {
+            model: None,
+            orientation: "normal".into(),
+            rows: 1,
+            columns: 3,
+            knobs: 1,
+            layers: vec![],
+        }
+    }
+}
+
 /// Rule blocks in evaluation order: global (`[Rules]`), one per app, default (`[Default]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Block {
@@ -345,6 +376,8 @@ pub struct AhkRules {
     /// `<name>.local` HttpBridge.ahk registers with Bonjour (dns-sd) for
     /// Android, which Windows' own mDNS doesn't answer. Empty: none.
     pub mdns_name: String,
+    /// Optional Mini Keyboard keymap stored in `[Keymap]` (ignored by AHK).
+    pub keymap: Option<KeymapData>,
     /// Cursor signature and context name.
     pub cursors: Vec<(String, String)>,
     /// Global rules (`[Rules]`), evaluated before app rules.
@@ -370,6 +403,7 @@ impl Default for AhkRules {
             http_port: 8765,
             http_token: String::new(),
             mdns_name: String::new(),
+            keymap: None,
             cursors: vec![],
             rules: vec![],
             apps: vec![],
@@ -409,6 +443,7 @@ impl AhkRules {
         let mut section = String::new();
         // `[Rules.<name>]` may come before `[Apps]`: (name, rules).
         let mut app_rules: Vec<(String, Vec<Rule>)> = vec![];
+        let mut keymap_builder: Option<KeymapData> = None;
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(';') {
@@ -416,6 +451,9 @@ impl AhkRules {
             }
             if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
                 section = name.trim().to_string();
+                if section.eq_ignore_ascii_case("keymap") && keymap_builder.is_none() {
+                    keymap_builder = Some(KeymapData::default());
+                }
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else { continue };
@@ -443,6 +481,57 @@ impl AhkRules {
                     "debug" => rules.debug = value == "1",
                     _ => {}
                 },
+                "keymap" => {
+                    let km = keymap_builder.get_or_insert_with(KeymapData::default);
+                    let klower = key.to_ascii_lowercase();
+                    match klower.as_str() {
+                        "model" => km.model = (!value.is_empty()).then(|| value.to_string()),
+                        "orientation" => km.orientation = value.to_ascii_lowercase(),
+                        "rows" => km.rows = value.parse().unwrap_or(km.rows),
+                        "columns" => km.columns = value.parse().unwrap_or(km.columns),
+                        "knobs" => km.knobs = value.parse().unwrap_or(km.knobs),
+                        "layers" => {
+                            let n: usize = value.parse().unwrap_or(1).max(1);
+                            if km.layers.len() < n {
+                                km.layers.resize_with(n, KeymapLayerData::default);
+                            }
+                        }
+                        _ => {
+                            if let Some(rest) = klower.strip_prefix("layer") {
+                                if let Some((l_str, field)) = rest.split_once('.') {
+                                    if let Ok(l) = l_str.parse::<usize>()
+                                        && l >= 1
+                                    {
+                                        if km.layers.len() < l {
+                                            km.layers.resize_with(l, KeymapLayerData::default);
+                                        }
+                                        let layer = &mut km.layers[l - 1];
+                                        if field == "buttons" {
+                                            layer.buttons = if value.is_empty() && (km.rows as usize) * (km.columns as usize) == 0 {
+                                                vec![]
+                                            } else {
+                                                value.split('|').map(|s| s.trim().to_string()).collect()
+                                            };
+                                        } else if let Some(k_str) = field.strip_prefix("knob")
+                                            && let Ok(k) = k_str.parse::<usize>()
+                                            && k >= 1
+                                        {
+                                            if layer.knobs.len() < k {
+                                                layer.knobs.resize_with(k, Default::default);
+                                            }
+                                            let mut parts = value.split('|').map(|s| s.trim().to_string());
+                                            layer.knobs[k - 1] = [
+                                                parts.next().unwrap_or_default(),
+                                                parts.next().unwrap_or_default(),
+                                                parts.next().unwrap_or_default(),
+                                            ];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 "http" => match key.to_ascii_lowercase().as_str() {
                     "port" => rules.http_port = value.parse().unwrap_or(rules.http_port),
                     "token" => rules.http_token = value.to_string(),
@@ -462,6 +551,12 @@ impl AhkRules {
                 // Kept so that saving doesn't lose them; never used by AHK.
                 None => rules.apps.push(AppRules { name, exes: vec![], rules: list }),
             }
+        }
+        if let Some(mut km) = keymap_builder {
+            if km.layers.is_empty() {
+                km.layers.push(KeymapLayerData::default());
+            }
+            rules.keymap = Some(km);
         }
         rules
     }
@@ -570,6 +665,22 @@ impl AhkRules {
         out.push_str(&format!("ShuttleSlowMs={}\nShuttleFastMs={}\n", self.shuttle_slow_ms, self.shuttle_fast_ms));
         out.push_str("; リングの位置（shuttle:ringR1 など）のルールで送るキーの間隔\n");
         out.push_str(&format!("ShuttleKeyDelayMs={}\n\n", self.shuttle_key_delay_ms));
+        if let Some(km) = &self.keymap {
+            out.push_str("; Mini Keyboard（ch57x）のキー割り当て。AHK は読み飛ばす。\n");
+            out.push_str("[Keymap]\n");
+            out.push_str(&format!("Model={}\n", km.model.as_deref().unwrap_or("")));
+            out.push_str(&format!("Orientation={}\n", km.orientation));
+            out.push_str(&format!("Rows={}\nColumns={}\nKnobs={}\n", km.rows, km.columns, km.knobs));
+            out.push_str(&format!("Layers={}\n", km.layers.len()));
+            for (l, layer) in km.layers.iter().enumerate() {
+                let ln = l + 1;
+                out.push_str(&format!("Layer{ln}.Buttons={}\n", layer.buttons.join(" | ")));
+                for (k, knob) in layer.knobs.iter().enumerate() {
+                    out.push_str(&format!("Layer{ln}.Knob{}={}\n", k + 1, knob.join(" | ")));
+                }
+            }
+            out.push('\n');
+        }
         out.push_str("; ahk-http（トリガー http:<名前> のルールを LAN から実行）。Token が空なら起動しない。\n");
         out.push_str("; MdnsName: Android 用に <名前>.local を Bonjour（dns-sd）で知らせる。空なら知らせない。\n");
         out.push_str(&format!(
@@ -724,7 +835,39 @@ MdnsName=hoso-ahk
         assert_eq!(normalize_mdns_name("my pc_1"), "mypc1");
         assert_eq!(rules.rules[2].http_name(), Some("mute"));
         assert_eq!(rules.rules[0].http_name(), None);
+        assert_eq!(rules.keymap, None);
         assert_eq!(AhkRules::parse(&rules.to_text()), rules);
+    }
+
+    #[test]
+    fn keymap_section_round_trip() {
+        let mut rules = AhkRules::parse(SAMPLE);
+        rules.keymap = Some(KeymapData {
+            model: Some("ch57x-2".into()),
+            orientation: "normal".into(),
+            rows: 1,
+            columns: 3,
+            knobs: 1,
+            layers: vec![
+                KeymapLayerData {
+                    buttons: vec!["f13".into(), "".into(), "a,b".into()],
+                    knobs: vec![["previous".into(), "click(left)".into(), "next".into()]],
+                },
+                KeymapLayerData {
+                    buttons: vec!["ctrl-c".into(), "ctrl-v".into(), "f15".into()],
+                    knobs: vec![["voldown".into(), "mute".into(), "volup".into()]],
+                },
+            ],
+        });
+        let text = rules.to_text();
+        assert!(text.contains("[Keymap]\n"));
+        assert_eq!(AhkRules::parse(&text), rules);
+
+        let mut no_model = rules.clone();
+        no_model.keymap.as_mut().unwrap().model = None;
+        no_model.keymap.as_mut().unwrap().layers[0].knobs.push(["a".into(), "".into(), "b".into()]);
+        no_model.keymap.as_mut().unwrap().knobs = 2;
+        assert_eq!(AhkRules::parse(&no_model.to_text()), no_model);
     }
 
     #[test]
